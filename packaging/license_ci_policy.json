@@ -1,0 +1,116 @@
+{
+  "schema_version": "1.1.0",
+  "audit_date": "2026-12-25",
+  "project": "figdock",
+  "purpose": "Automated CI license, patent & IP compliance gate for FigDock (AI-native molecular docking & CADD affinity funnel workbench). Fails PR/release build on any GPL/AGPL/NC/ASL/NO-LICENSE dependency or blocked package.",
+  "allowed_spdx_green": [
+    "MIT",
+    "MIT-0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSD-3-Clause-Clear",
+    "Apache-2.0",
+    "ISC",
+    "0BSD",
+    "Zlib",
+    "BSL-1.0",
+    "PSF-2.0",
+    "Python-2.0",
+    "CC0-1.0",
+    "CC-BY-4.0",
+    "Unlicense",
+    "LicenseRef-Biopython-License-Agreement"
+  ],
+  "allowed_spdx_yellow_dynamic_only": [
+    "MPL-2.0",
+    "LGPL-2.1-only",
+    "LGPL-2.1-or-later",
+    "LGPL-3.0-only",
+    "LGPL-3.0-or-later"
+  ],
+  "yellow_dynamic_policy": {
+    "rule": "Must be consumed unmodified as external PyPI/Conda wheels (no vendoring or static copying into MIT source tree). Must be recorded in THIRD_PARTY_NOTICES.md.",
+    "approved_yellow_packages": {
+      "gemmi": "MPL-2.0 (unmodified wheel)",
+      "meeko": "LGPL-2.1 (unmodified pure-Python wheel for PDBQT prep)",
+      "propka": "LGPL-2.1 (optional dynamic wheel for receptor pKa)",
+      "mdanalysis": "LGPL-3.0-or-later (v2.8.0+ ONLY; reject <2.8.0 which was GPL-2.0!)",
+      "mdtraj": "LGPL-2.1-or-later (optional dynamic wheel)",
+      "biotraj": "LGPL-2.1-or-later (unmodified dynamic wheel; Biotite fork of mdtraj pulled by hydride)",
+      "openmm": "MIT core + LGPL GPU plugins (optional dynamic wheel)"
+    },
+    "version_floors": {
+      "mdanalysis": ">=2.8.0",
+      "pdb2pqr": ">=3.0.0",
+      "meeko": ">=0.6.0"
+    }
+  },
+  "denied_spdx_patterns": [
+    "GPL",
+    "AGPL",
+    "SSPL",
+    "CC-BY-NC",
+    "Academic",
+    "NonCommercial",
+    "Non-Commercial",
+    "Proprietary",
+    "NOASSERTION",
+    "UNKNOWN"
+  ],
+  "blocked_packages_exact": {
+    "molscrub": "GPL-v3 (verified PyPI v0.3.2; use RDKit + dimorphite-dl Apache-2.0 instead)",
+    "openbabel": "GPL-2.0 (never bundle; use RDKit BSD-3 + Meeko LGPL-2.1 instead)",
+    "openbabel-wheel": "GPL-2.0",
+    "gnina": "Binary links OpenBabel GPL-2.0 (never bundle/pip-depend; optional user-installed external CLI subprocess only)",
+    "smina": "Links OpenBabel GPL-2.0 (use AutoDock Vina / Uni-Dock Apache-2.0 instead)",
+    "plip": "GPL-2.0-only + OpenBabel GPL-2.0",
+    "arpeggio": "GPL-3.0",
+    "primer3-py": "GPL-2.0-or-later",
+    "primer3": "GPL-2.0",
+    "foldseek": "GPL-3.0",
+    "hhsuite": "GPL-3.0",
+    "antpack": "Academic Software Licence (ASL) non-commercial in v0.3.9+ / GPL in <0.3.9",
+    "riot-na": "CC BY-NC 4.0 non-commercial",
+    "riot_na": "CC BY-NC 4.0 non-commercial",
+    "abpred": "AGPL-3.0 SaaS contamination",
+    "protein-sol": "GPL-3.0",
+    "py50": "GPL-3.0",
+    "anabel": "GPL-3.0",
+    "pycorn": "GPL-2.0",
+    "moltenprot": "EMBLEM Academic Non-Commercial Only",
+    "dsfworld": "No LICENSE (All Rights Reserved)",
+    "pyrosetta": "Academic-free / commercial license required",
+    "foldx": "Commercial license required from CRG",
+    "camsol": "Cambridge Enterprise Academic Non-Commercial Only",
+    "netmhcpan": "DTU Academic Non-Commercial Only",
+    "netmhciipan": "DTU Academic Non-Commercial Only",
+    "molecularnodes": "GPL-3.0"
+  },
+  "blocked_data_and_patent_guards": [
+    {
+      "id": "PATENT-SAP-US9922164B2",
+      "description": "MIT/Novartis Spatial Aggregation Propensity (SAP) patent US9922164B2 ACTIVE until 2029-06-19",
+      "rule": "Do NOT implement MIT dynamic SAP scoring for aggregation-reducing mutation design before 2029-06-19."
+    },
+    {
+      "id": "DATA-CYCPEPTMPDB-NC",
+      "description": "CycPeptMPDB is academic-use-only",
+      "rule": "Reject any bundled dataset/CSV/SQLite referencing CycPeptMPDB_v1.2 or CycPeptMPDB_Peptide_All.csv."
+    },
+    {
+      "id": "DATA-UNIMOD-COPYLEFT",
+      "description": "Unimod uses a Copyleft data license",
+      "rule": "Never mix Unimod XML/tables into MIT core source/DB."
+    },
+    {
+      "id": "WEIGHTS-PROTENIX-V2",
+      "description": "Protenix-v2 weights are proprietary & confidential",
+      "rule": "Only interoperate with MIT Boltz-2 / Apache-2.0 Chai-1 / Apache-2.0 Protenix-v1."
+    },
+    {
+      "id": "BINARY-NO-GPL-BUNDLING",
+      "description": "GNINA/Smina precompiled binaries link OpenBabel GPL-2.0",
+      "rule": "Never vendor or bundle gnina/smina binaries inside FigDock wheel/sdist/repo; optional external CLI execution only via user-supplied path with shell=False."
+    }
+  ]
+}

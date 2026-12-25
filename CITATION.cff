@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use FigDock for molecular docking, virtual screening, pose validation, or RBFE network planning in a publication, please cite this software."
+title: "FigDock: Open-Source Local-First AI-Native Molecular Docking, Virtual Screening & CADD Affinity Funnel Workbench"
+type: software
+version: "0.1.0"
+date-released: "2026-12-25"
+license: MIT
+repository-code: "https://github.com/cihebiyql/figdock"
+authors:
+  - family-names: "Yu"
+    given-names: "Qiule"
+  - name: "FigDock Contributors"
+keywords:
+  - molecular-docking
+  - virtual-screening
+  - cadd
+  - drug-discovery
+  - autodock-vina
+  - boltz-2
+  - posebusters
+  - openfe
+  - rdkit
+  - model-context-protocol

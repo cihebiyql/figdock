@@ -1,0 +1,368 @@
+"""LIVE AutoDock Vina v1.2.7 self-docking benchmarks (1M17 & 3HTB), PoseBusters v0.6.5 hard gate, tie-safe ranking & cross-engine alignment tests.
+
+Redocking acceptance benchmarks:
+  - Real Vina self-docking from canonical SMILES (fresh ETKDGv3 conformers — zero crystal coordinate cheating!)
+  - BOTH 1M17 (EGFR + Erlotinib AQ4) and 3HTB (T4 Lysozyme + 2-propylphenol JZ4) MUST achieve:
+      * Top-3 symmetry-aware heavy-atom RMSD <= 2.0 A
+      * Real PoseBusters v0.6.5 PASS (`pb_valid == True`)
+  - Deliberately clashing pose MUST be caught by PoseBusters (`pb_valid == False`) and demoted by hard gate.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import gemmi
+import numpy as np
+import pytest
+from rdkit import Chem
+from rdkit.Geometry import Point3D
+
+from figdock.engines.vina_engine import VinaEngine
+from figdock.science.ligand_prep import prepare_ligands
+from figdock.science.pocket_box import box_from_reference_ligand
+from figdock.science.receptor_prep import prepare_receptor
+from figdock.science.validation_rank import (
+    compute_symmetric_heavy_atom_rmsd,
+    run_posebusters_gate,
+    validate_and_rank_poses,
+)
+
+BENCHMARKS = Path(__file__).resolve().parents[1] / "benchmarks"
+
+# Canonical SMILES of native ligands (zero 3D coordinate leakage — fresh ETKDGv3 embedding!)
+ERLOTINIB_AQ4_SMILES = "COCCOc1cc2ncnc(Nc3cccc(C#C)c3)c2cc1OCCOC"
+PROPYLPHENOL_JZ4_SMILES = "CCCc1ccccc1O"
+
+
+@pytest.mark.parametrize(
+    "pdb_id,lig_resname,smiles,exhaustiveness",
+    [
+        ("3HTB", "JZ4", PROPYLPHENOL_JZ4_SMILES, 12),
+        ("1M17", "AQ4", ERLOTINIB_AQ4_SMILES, 16),
+    ],
+)
+def test_live_vina_self_docking_rmsd_under_2a_and_posebusters_pass(
+    tmp_path: Path,
+    pdb_id: str,
+    lig_resname: str,
+    smiles: str,
+    exhaustiveness: int,
+) -> None:
+    vina = VinaEngine()
+    status = vina.check_available()
+    if not status.available:
+        pytest.skip(f"AutoDock Vina binary/package not installed in this environment ({status.install_hint})")
+
+    # 1. Receptor prep (PrepWizard equivalent)
+    rec = prepare_receptor(
+        receptor_input=BENCHMARKS / f"{pdb_id}.cif",
+        output_dir=tmp_path / f"{pdb_id}_rec",
+        ph=7.4,
+    )
+    native_lig = next(x for x in rec["extracted_ligands"] if x["resname"] == lig_resname)
+    ref_path = native_lig["sdf_path"] or native_lig["pdb_path"]
+
+    # 2. Pocket box centered on native reference ligand
+    box = box_from_reference_ligand(rec["outputs"]["receptor_clean_cif"], ref_path, padding_a=4.0, min_size_a=18.0)
+
+    # 3. Ligand prep from pure SMILES (fresh ETKDGv3 + MMFF94s + Meeko PDBQT)
+    lig_prep = prepare_ligands(
+        output_dir=tmp_path / f"{pdb_id}_lig",
+        ligands=[{"id": lig_resname, "smiles": smiles}],
+        ph=7.4,
+        enumerate_protonation=True,
+        enumerate_tautomers=False,
+        enumerate_stereoisomers=False,
+        seed=42,
+    )
+    assert lig_prep["prepared_variants_count"] >= 1
+    lig_inputs = [
+        {"ligand_id": v["variant_id"], "parent_id": v["parent_id"], "pdbqt_path": v["pdbqt_path"]}
+        for v in lig_prep["variants"]
+        if v["pdbqt_path"]
+    ]
+    assert lig_inputs
+
+    # 4. Run REAL AutoDock Vina docking
+    dock_res = vina.run_local(
+        receptor_pdbqt=rec["outputs"]["receptor_rigid_pdbqt"],
+        ligand_pdbqts=lig_inputs,
+        box_center=box.center,
+        box_size=box.size,
+        output_dir=tmp_path / f"{pdb_id}_dock",
+        scoring="vina",
+        exhaustiveness=exhaustiveness,
+        num_modes=9,
+        seed=42,
+    )
+    assert dock_res["pose_count"] >= 3, f"Expected >= 3 Vina poses for {pdb_id}"
+    assert not dock_res["failed_ligands"]
+
+    # 5. Run REAL PoseBusters v0.6.5 + symmetry-aware heavy-atom RMSD validation
+    ranked = validate_and_rank_poses(
+        poses=dock_res["poses"][:5],
+        receptor_path=rec["outputs"]["receptor_clean_pdb"],
+        ref_ligand_sdf=ref_path,
+        hard_pb_gate=True,
+    )
+    top3_by_vina = sorted(ranked["ranked_poses"], key=lambda r: float(r["vina_kcal_mol"]))[:3]
+    rmsds = [r["ref_rmsd_a"] for r in top3_by_vina if r.get("ref_rmsd_a") is not None]
+    assert rmsds, f"Could not compute symmetry-aware RMSD for {pdb_id}"
+    best_top3_rmsd = min(rmsds)
+    pb_passing = [r for r in top3_by_vina if r.get("pb_valid")]
+    assert best_top3_rmsd <= 2.0, f"{pdb_id} Top-3 Vina redocking RMSD = {best_top3_rmsd:.3f} A (> 2.0 A); poses={top3_by_vina}"
+    assert pb_passing, f"{pdb_id} expected at least one Top-3 pose passing PoseBusters; failed={[r['pb_failed_checks'] for r in top3_by_vina]}"
+
+
+def test_posebusters_catches_clashing_pose_and_hard_gate_demotes_it(tmp_path: Path) -> None:
+    rec = prepare_receptor(receptor_input=BENCHMARKS / "3HTB.cif", output_dir=tmp_path / "rec", ph=7.4)
+    native_lig = next(x for x in rec["extracted_ligands"] if x["resname"] == "JZ4")
+    ref_sdf = native_lig["sdf_path"]
+    assert ref_sdf is not None
+
+    # Create a deliberately severe steric-clash pose by translating the ligand onto a protein CA atom!
+    suppl = Chem.SDMolSupplier(ref_sdf, removeHs=False, sanitize=True)
+    good_mol = next(m for m in suppl if m is not None)
+    good_mol = Chem.AddHs(good_mol, addCoords=True)
+    good_path = tmp_path / "good_pose.sdf"
+    w = Chem.SDWriter(str(good_path))
+    w.write(good_mol)
+    w.close()
+
+    # Read a buried protein backbone atom coordinate from receptor_clean.pdb
+    rec_mol = Chem.MolFromPDBFile(rec["outputs"]["receptor_clean_pdb"], removeHs=True, sanitize=False)
+    assert rec_mol is not None
+    pconf = rec_mol.GetConformer()
+    target_pt = pconf.GetAtomPosition(100)
+
+    clash_mol = Chem.Mol(good_mol)
+    cconf = clash_mol.GetConformer()
+    p0 = cconf.GetAtomPosition(0)
+    dx, dy, dz = target_pt.x - p0.x, target_pt.y - p0.y, target_pt.z - p0.z
+    for i in range(clash_mol.GetNumAtoms()):
+        pos = cconf.GetAtomPosition(i)
+        cconf.SetAtomPosition(i, Point3D(pos.x + dx, pos.y + dy, pos.z + dz))
+    clash_path = tmp_path / "clash_pose.sdf"
+    w2 = Chem.SDWriter(str(clash_path))
+    w2.write(clash_mol)
+    w2.close()
+
+    pb_clash = run_posebusters_gate(pose_sdf=clash_path, receptor_path=rec["outputs"]["receptor_clean_pdb"], config="dock")
+    assert pb_clash["pb_valid"] is False
+    assert len(pb_clash["pb_failed_checks"]) >= 1
+
+    # Give the clashing pose an artificially stronger Vina score (-12.0) vs good pose (-7.0):
+    # Hard PoseBusters gate MUST still rank the physically valid pose #1!
+    ranked = validate_and_rank_poses(
+        poses=[
+            {"ligand_id": "CLASH", "parent_id": "CLASH", "engine": "vina", "pose_rank": 1, "sdf_path": str(clash_path), "vina_kcal_mol": -12.0},
+            {"ligand_id": "GOOD", "parent_id": "GOOD", "engine": "vina", "pose_rank": 1, "sdf_path": str(good_path), "vina_kcal_mol": -7.0},
+        ],
+        receptor_path=rec["outputs"]["receptor_clean_pdb"],
+        hard_pb_gate=True,
+    )
+    assert ranked["ranked_poses"][0]["ligand_id"] == "GOOD"
+    assert ranked["ranked_poses"][0]["pb_valid"] is True
+    # P0-4 regression: genuine Shrake-Rupley FreeSASA buried ΔSASA > 0 A^2
+    assert ranked["ranked_poses"][0]["sasa_method"] == "rdFreeSASA_ShrakeRupley"
+    assert ranked["ranked_poses"][0]["buried_dsasa_a2"] > 20.0
+    assert ranked["ranked_poses"][1]["ligand_id"] == "CLASH"
+    assert ranked["ranked_poses"][1]["pb_valid"] is False
+
+    # P1-6 regression: a pose WITHOUT affinity data MUST NOT outrank a physically valid pose WITH strong Vina affinity!
+    fair = validate_and_rank_poses(
+        poses=[
+            {"ligand_id": "NO_AFF", "parent_id": "NO_AFF", "engine": "external", "pose_rank": 1, "sdf_path": str(good_path)},
+            {"ligand_id": "VINA_WIN", "parent_id": "VINA_WIN", "engine": "vina", "pose_rank": 1, "sdf_path": str(good_path), "vina_kcal_mol": -9.5},
+        ],
+        receptor_path=rec["outputs"]["receptor_clean_pdb"],
+        hard_pb_gate=True,
+    )
+    assert fair["ranked_poses"][0]["ligand_id"] == "VINA_WIN"
+
+    # P0-1 regression: CLI `figdock handoff-figmol --skip-validate` MUST NEVER write `"pb_valid": true`!
+    import json
+
+    from typer.testing import CliRunner
+
+    from figdock.cli import app as cli_app
+
+    runner = CliRunner()
+    out_b = tmp_path / "cli_unval_bundle"
+    cli_res = runner.invoke(
+        cli_app,
+        ["handoff-figmol", "-r", rec["outputs"]["receptor_clean_cif"], str(clash_path), "-o", str(out_b), "--skip-validate"],
+    )
+    assert cli_res.exit_code == 0, cli_res.stdout
+    metrics_files = list(out_b.glob("*_metrics.json"))
+    assert metrics_files
+    mdata = json.loads(metrics_files[0].read_text(encoding="utf-8"))
+    assert mdata["pb_valid"] is None
+    assert mdata["pb_status"] == "NOT_EVALUATED"
+    assert "NOT_EVALUATED" in (out_b / "figdock_leaderboard.csv").read_text(encoding="utf-8")
+
+
+def test_ordinal_rank_tie_handling_preserves_strong_binder_first(tmp_path: Path) -> None:
+    """Identical pocket conformations with tied secondary metrics MUST rank STRONG_BINDER (-9.5) #1 over WEAK_BINDER (-5.0)."""
+    rec = prepare_receptor(receptor_input=BENCHMARKS / "3HTB.cif", output_dir=tmp_path / "rec", ph=7.4)
+    native_lig = next(x for x in rec["extracted_ligands"] if x["resname"] == "JZ4")
+    ref_sdf = native_lig["sdf_path"]
+    assert ref_sdf is not None
+
+    suppl = Chem.SDMolSupplier(ref_sdf, removeHs=False, sanitize=True)
+    good_mol = Chem.AddHs(next(m for m in suppl if m is not None), addCoords=True)
+    pose_path = tmp_path / "shared_pocket_pose.sdf"
+    writer = Chem.SDWriter(str(pose_path))
+    writer.write(good_mol)
+    writer.close()
+
+    strong = {
+        "ligand_id": "STRONG_BINDER",
+        "parent_id": "STRONG_BINDER",
+        "engine": "vina",
+        "pose_rank": 1,
+        "sdf_path": str(pose_path),
+        "vina_kcal_mol": -9.5,
+    }
+    weak = {
+        "ligand_id": "WEAK_BINDER",
+        "parent_id": "WEAK_BINDER",
+        "engine": "vina",
+        "pose_rank": 1,
+        "sdf_path": str(pose_path),
+        "vina_kcal_mol": -5.0,
+    }
+
+    # Test BOTH input orders to prove zero index-order tie bias!
+    for pair in ([strong, weak], [weak, strong]):
+        ranked = validate_and_rank_poses(
+            poses=pair,
+            receptor_path=rec["outputs"]["receptor_clean_pdb"],
+            hard_pb_gate=True,
+        )
+        top, second = ranked["ranked_poses"][0], ranked["ranked_poses"][1]
+        assert top["ligand_id"] == "STRONG_BINDER"
+        assert top["consensus_rank"] == 1
+        assert second["ligand_id"] == "WEAK_BINDER"
+        assert second["consensus_rank"] == 2
+        assert top["consensus_rank_score"] > second["consensus_rank_score"]
+        for tied_col in ("pb_pass_ratio", "interface_hbonds", "buried_dsasa_a2"):
+            assert top["rank_contributions"][tied_col] == pytest.approx(0.5)
+            assert second["rank_contributions"][tied_col] == pytest.approx(0.5)
+
+
+def test_dual_paradigm_cross_engine_rmsd_kabsch_receptor_alignment(tmp_path: Path) -> None:
+    """AI co-fold pose in a rotated/translated coordinate frame MUST align via Kabsch receptor Cα superposition before consensus RMSD."""
+    rec = prepare_receptor(receptor_input=BENCHMARKS / "3HTB.cif", output_dir=tmp_path / "rec", ph=7.4)
+    native_lig = next(x for x in rec["extracted_ligands"] if x["resname"] == "JZ4")
+    ref_sdf = native_lig["sdf_path"]
+    assert ref_sdf is not None
+
+    suppl = Chem.SDMolSupplier(ref_sdf, removeHs=False, sanitize=True)
+    classic_mol = Chem.AddHs(next(m for m in suppl if m is not None), addCoords=True)
+    classic_path = tmp_path / "classic_vina.sdf"
+    w1 = Chem.SDWriter(str(classic_path))
+    w1.write(classic_mol)
+    w1.close()
+
+    # Apply rigid-body rotation (90 deg around Z then 45 deg around X) + large translation (+42, -31, +19 A)
+    theta_z = np.deg2rad(90.0)
+    theta_x = np.deg2rad(45.0)
+    rz = np.array(
+        [[np.cos(theta_z), -np.sin(theta_z), 0.0], [np.sin(theta_z), np.cos(theta_z), 0.0], [0.0, 0.0, 1.0]]
+    )
+    rx = np.array(
+        [[1.0, 0.0, 0.0], [0.0, np.cos(theta_x), -np.sin(theta_x)], [0.0, np.sin(theta_x), np.cos(theta_x)]]
+    )
+    rot = rx @ rz
+    shift = np.array([42.0, -31.0, 19.0], dtype=float)
+
+    # Transform AI receptor complex (AND simulate 1-based AI sequential residue numbering!)
+    ai_st = gemmi.read_structure(rec["outputs"]["receptor_clean_cif"])
+    for chain in ai_st[0]:
+        seq_counter = 1
+        for res in chain:
+            if gemmi.find_tabulated_residue(res.name).is_amino_acid():
+                res.seqid = gemmi.SeqId(seq_counter, " ")
+                seq_counter += 1
+            for atom in res:
+                pt = np.array([atom.pos.x, atom.pos.y, atom.pos.z], dtype=float)
+                npt = pt @ rot.T + shift
+                atom.pos = gemmi.Position(float(npt[0]), float(npt[1]), float(npt[2]))
+    ai_complex_cif = tmp_path / "ai_boltz2_complex.cif"
+    ai_st.make_mmcif_document().write_file(str(ai_complex_cif))
+
+    # Transform AI ligand pose by the exact same (rot, shift) + tiny 0.15 A x-jitter
+    ai_mol = Chem.Mol(classic_mol)
+    conf = ai_mol.GetConformer()
+    for idx in range(ai_mol.GetNumAtoms()):
+        p = conf.GetAtomPosition(idx)
+        pt = np.array([p.x, p.y, p.z], dtype=float)
+        npt = pt @ rot.T + shift + np.array([0.15, 0.0, 0.0])
+        conf.SetAtomPosition(idx, Point3D(float(npt[0]), float(npt[1]), float(npt[2])))
+    ai_pose_path = tmp_path / "ai_boltz2_pose.sdf"
+    w2 = Chem.SDWriter(str(ai_pose_path))
+    w2.write(ai_mol)
+    w2.close()
+
+    # Raw unaligned RMSD is huge (> 20 A)
+    raw_rmsd = compute_symmetric_heavy_atom_rmsd(classic_path, ai_pose_path)
+    assert raw_rmsd is not None and raw_rmsd > 20.0
+
+    # With complex_cif_path supplied, Kabsch receptor alignment recovers the exact ~0.15 A consensus pose!
+    ranked = validate_and_rank_poses(
+        poses=[
+            {
+                "ligand_id": "JZ4_p1_t1_s1",
+                "parent_id": "JZ4",
+                "engine": "vina",
+                "pose_rank": 1,
+                "sdf_path": str(classic_path),
+                "vina_kcal_mol": -7.8,
+            },
+            {
+                "ligand_id": "JZ4_boltz2",
+                "parent_id": "JZ4",
+                "engine": "boltz2",
+                "pose_rank": 1,
+                "sdf_path": str(ai_pose_path),
+                "complex_cif_path": str(ai_complex_cif),
+                "boltz2_affinity_pred": -1.2,
+            },
+        ],
+        receptor_path=rec["outputs"]["receptor_clean_pdb"],
+        hard_pb_gate=False,
+    )
+    for row in ranked["ranked_poses"]:
+        assert row["cross_engine_aligned"] is True
+        assert row["cross_engine_ca_rmsd_a"] is not None and row["cross_engine_ca_rmsd_a"] <= 0.05
+        assert row["cross_engine_rmsd_a"] is not None and row["cross_engine_rmsd_a"] <= 0.3
+        assert row["dual_paradigm_consensus"] is True
+
+    # Without complex_cif_path, cross_engine_aligned MUST honestly be False!
+    unaligned = validate_and_rank_poses(
+        poses=[
+            {
+                "ligand_id": "JZ4_p1_t1_s1",
+                "parent_id": "JZ4",
+                "engine": "vina",
+                "pose_rank": 1,
+                "sdf_path": str(classic_path),
+                "vina_kcal_mol": -7.8,
+            },
+            {
+                "ligand_id": "JZ4_boltz2",
+                "parent_id": "JZ4",
+                "engine": "boltz2",
+                "pose_rank": 1,
+                "sdf_path": str(ai_pose_path),
+                "boltz2_affinity_pred": -1.2,
+            },
+        ],
+        receptor_path=rec["outputs"]["receptor_clean_pdb"],
+        hard_pb_gate=False,
+    )
+    for row in unaligned["ranked_poses"]:
+        assert row["cross_engine_aligned"] is False
+        assert row["dual_paradigm_consensus"] is False

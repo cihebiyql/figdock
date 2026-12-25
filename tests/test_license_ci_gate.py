@@ -1,0 +1,282 @@
+"""Adversarial tests for FigDock's full-stack CI license/IP/binary gate, SQLite JobStore & ComputeBackend."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from figdock.jobs.compute_backend import ComputeBackend, detect_compute_capabilities
+from figdock.jobs.store import JobStore
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+GATE_SCRIPT = REPO_ROOT / "packaging" / "collect_third_party_notices.py"
+POLICY_FILE = REPO_ROOT / "packaging" / "license_ci_policy.json"
+
+
+def _load_gate_module() -> Any:
+    spec = importlib.util.spec_from_file_location("figdock_license_gate", GATE_SCRIPT)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Could not load gate script at {GATE_SCRIPT}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["figdock_license_gate"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_real_figdock_python_and_source_gate_passes() -> None:
+    gate = _load_gate_module()
+    report, _, _ = gate.run_full_compliance_audit(root=REPO_ROOT, policy_path=POLICY_FILE, skip_npm=True)
+    assert report.ok, f"Unexpected compliance violations: {[v.format() for v in report.violations]}"
+    assert report.python_checked >= 15
+    assert report.source_files_checked >= 3
+
+
+@pytest.mark.parametrize(
+    "blocked_pkg",
+    [
+        "molscrub",
+        "openbabel",
+        "openbabel-wheel",
+        "gnina",
+        "smina",
+        "plip",
+        "arpeggio",
+        "primer3-py",
+        "foldseek",
+        "antpack",
+        "riot-na",
+        "abpred",
+        "py50",
+        "anabel",
+        "moltenprot",
+        "dsfworld",
+        "pyrosetta",
+        "foldx",
+    ],
+)
+def test_gate_blocks_all_blacklisted_packages(blocked_pkg: str) -> None:
+    gate = _load_gate_module()
+    policy = gate.load_policy(POLICY_FILE)
+    report = gate.AuditReport()
+    gate.audit_python_dependencies(
+        policy=policy,
+        report=report,
+        synthetic_requirements=[f"{blocked_pkg}>=0.1.0"],
+        synthetic_dists=[{"name": blocked_pkg, "version": "1.0.0", "license": "MIT"}],
+    )
+    assert not report.ok
+    assert any(v.code == "BLOCKED-PKG" for v in report.violations)
+
+
+@pytest.mark.parametrize(
+    "bad_req,bad_ver,pkg",
+    [
+        ("mdanalysis>=2.7.0", "2.7.0", "mdanalysis"),
+        ("mdanalysis>2.7.99", "2.7.995", "mdanalysis"),
+        ("pdb2pqr>=2.1.1", "2.1.1", "pdb2pqr"),
+        ("meeko>=0.5.0", "0.5.0", "meeko"),
+        ("meeko", "0.5.1", "meeko"),
+    ],
+)
+def test_gate_enforces_exact_version_floors(bad_req: str, bad_ver: str, pkg: str) -> None:
+    gate = _load_gate_module()
+    policy = gate.load_policy(POLICY_FILE)
+    report = gate.AuditReport()
+    gate.audit_python_dependencies(
+        policy=policy,
+        report=report,
+        synthetic_requirements=[bad_req],
+        synthetic_dists=[{"name": pkg, "version": bad_ver, "license": "LGPL-2.1-only"}],
+    )
+    assert not report.ok
+    assert any(v.code == "VERSION-FLOOR" for v in report.violations)
+
+
+def test_gate_accepts_compliant_yellow_wheels() -> None:
+    gate = _load_gate_module()
+    policy = gate.load_policy(POLICY_FILE)
+    report = gate.AuditReport()
+    gate.audit_python_dependencies(
+        policy=policy,
+        report=report,
+        synthetic_requirements=["gemmi>=0.6.6", "meeko>=0.6.0", "pdb2pqr>=3.0.0", "mdanalysis>=2.8.0"],
+        synthetic_dists=[
+            {"name": "gemmi", "version": "0.7.5", "license": "MPL-2.0"},
+            {"name": "meeko", "version": "0.9.0", "license": "LGPL-2.1-only"},
+            {"name": "pdb2pqr", "version": "3.8.0", "license": "BSD-3-Clause"},
+            {"name": "mdanalysis", "version": "2.11.0", "license": "LGPL-3.0-or-later"},
+        ],
+    )
+    assert report.ok, [v.format() for v in report.violations]
+
+
+@pytest.mark.parametrize(
+    "bad_license",
+    [
+        "GPL-3.0-only",
+        "GPL-2.0-or-later",
+        "AGPL-3.0-only",
+        "CC-BY-NC-4.0",
+        "Academic Software License",
+        "NO-LICENSE",
+        "",
+        "MIT AND GPL-3.0-only",
+    ],
+)
+def test_gate_blocks_disallowed_spdx_expressions(bad_license: str) -> None:
+    gate = _load_gate_module()
+    policy = gate.load_policy(POLICY_FILE)
+    report = gate.AuditReport()
+    gate.audit_python_dependencies(
+        policy=policy,
+        report=report,
+        synthetic_requirements=["evilpkg>=1.0"],
+        synthetic_dists=[{"name": "evilpkg", "version": "1.0.0", "license": bad_license}],
+    )
+    assert not report.ok
+    assert any(v.code in ("DENIED-LICENSE", "UNAPPROVED-LICENSE") for v in report.violations)
+
+
+def test_gate_blocks_npm_dev_and_types_gpl_bypass() -> None:
+    gate = _load_gate_module()
+    policy = gate.load_policy(POLICY_FILE)
+    report = gate.AuditReport()
+    synthetic_lock = {
+        "packages": {
+            "node_modules/good-lib": {"version": "1.0.0", "license": "MIT"},
+            "node_modules/sneaky-dev": {"version": "2.0.0", "license": "GPL-3.0-only", "dev": True},
+            "node_modules/@types/sneaky-agpl": {"version": "1.0.0", "license": "AGPL-3.0-only", "dev": True},
+        }
+    }
+    gate.audit_npm_dependencies(policy=policy, report=report, synthetic_lock=synthetic_lock)
+    assert not report.ok
+    targets = {v.target for v in report.violations}
+    assert "sneaky-dev@2.0.0" in targets
+    assert "@types/sneaky-agpl@1.0.0" in targets
+
+
+def test_gate_blocks_source_imports_patent_and_gpl_binary_bundling(tmp_path: Path) -> None:
+    gate = _load_gate_module()
+    policy = gate.load_policy(POLICY_FILE)
+    src = tmp_path / "src"
+    bench = tmp_path / "benchmarks"
+    tests_d = tmp_path / "tests"
+    dist_d = tmp_path / "dist"
+    for d in (src, bench, tests_d, dist_d):
+        d.mkdir()
+
+    (src / "bad_imports.py").write_text(
+        "import molscrub\nimport openbabel\nimport importlib\nimportlib.import_module('smina')\n",
+        encoding="utf-8",
+    )
+    (src / "bad_sap.py").write_text("def compute_sap(atoms):\n    return 0.0\n", encoding="utf-8")
+    (src / "bad_data.py").write_text('DB = "CycPeptMPDB_v1.2"\nMODEL = "protenix_v2"\n', encoding="utf-8")
+    # Adversarial binary bypass cases (P0-6): benchmarks/obabel, tests/gnina1.12.exe, versioned libopenbabel.so.7, ELF-magic file, and wheel archive!
+    (bench / "obabel").write_bytes(b"\x7fELF_FAKE_OBABEL")
+    (tests_d / "gnina1.12.exe").write_bytes(b"MZ_FAKE_GNINA")
+    (src / "libopenbabel.so.7").write_bytes(b"\x7fELF_FAKE_SO7")
+    (bench / "obconformer.dat").write_bytes(b"\x7fELF_DISGUISED")
+
+    import zipfile
+
+    with zipfile.ZipFile(dist_d / "evil-0.1.0-py3-none-any.whl", "w") as zf:
+        zf.writestr("figdock/obabel.exe", b"MZ_FAKE")
+
+    report = gate.AuditReport()
+    gate.audit_source_tree(src, report, policy=policy, repo_root=tmp_path, binary_scan_root=tmp_path)
+    gate.audit_distribution_archives(dist_d, report)
+    assert not report.ok
+    codes = {v.code for v in report.violations}
+    assert "BLOCKED-IMPORT" in codes
+    assert "PATENT-SAP-US9922164B2" in codes
+    assert "DATA-CYCPEPTMPDB-NC" in codes
+    assert "WEIGHTS-PROTENIX-V2" in codes
+    bin_targets = {v.target.replace("\\", "/") for v in report.violations if v.code == "BINARY-NO-GPL-BUNDLING"}
+    assert "benchmarks/obabel" in bin_targets
+    assert "tests/gnina1.12.exe" in bin_targets
+    assert "src/libopenbabel.so.7" in bin_targets
+    assert "benchmarks/obconformer.dat" in bin_targets
+    assert any("evil-0.1.0-py3-none-any.whl:figdock/obabel.exe" in t for t in bin_targets)
+
+
+def test_third_party_notices_records_approved_yellow_transitive_packages() -> None:
+    notices = (REPO_ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    for pkg in ("gemmi", "meeko", "propka", "biotraj"):
+        assert f"| `{pkg}` |" in notices, f"Approved weak-copyleft wheel `{pkg}` missing from THIRD_PARTY_NOTICES.md"
+    # Verify deterministic homepage URLs (no PyPI CHANGELOG.md or /releases drift)
+    assert "CHANGELOG.md" not in notices
+    assert "/uvicorn/releases" not in notices
+
+
+def test_gate_accepts_linux_twine_keyring_transitives() -> None:
+    """Common Linux twine/keyring transitive dev packages must pass policy audit without false positives."""
+    gate = _load_gate_module()
+    policy = gate.load_policy(POLICY_FILE)
+    report = gate.AuditReport()
+    gate.audit_python_dependencies(
+        policy=policy,
+        report=report,
+        synthetic_requirements=["numpy>=1.26.0"],
+        synthetic_dists=[
+            {"name": "numpy", "version": "2.1.0", "license": "BSD-3-Clause"},
+            {"name": "secretstorage", "version": "3.3.3", "license": "BSD-3-Clause"},
+            {"name": "jeepney", "version": "0.8.0", "license": "MIT"},
+            {"name": "cryptography", "version": "44.0.0", "license": "Apache-2.0 OR BSD-3-Clause"},
+            {"name": "cffi", "version": "1.17.1", "license": "MIT"},
+            {"name": "pycparser", "version": "2.22", "license": "BSD-3-Clause"},
+            {"name": "backports-tarfile", "version": "1.2.0", "license": "MIT"},
+        ],
+    )
+    assert report.ok, [v.format() for v in report.violations]
+
+
+def test_sqlite_job_store_persistence_and_cancellation(tmp_path: Path) -> None:
+    db_file = tmp_path / "jobs.sqlite"
+    store = JobStore(db_path=db_file, max_workers=1)
+    rec = store.create_job(
+        job_type="dock_vina",
+        engine_name="vina",
+        engine_version="1.2.7",
+        backend_mode="local_cpu",
+        params={"receptor": "1M17", "seed": 42},
+    )
+    store.update_job(rec.job_id, status="running", progress=45.0, append_log="docking ligand 1/2")
+    store.cancel_job(rec.job_id)
+    store.shutdown()
+
+    # Re-open from disk to prove persistence across restarts
+    reopened = JobStore(db_path=db_file, max_workers=1)
+    loaded = reopened.get_job(rec.job_id)
+    reopened.shutdown()
+    assert loaded is not None
+    assert loaded.status == "canceled"
+    assert loaded.progress == 45.0
+    assert "docking ligand 1/2" in loaded.log_tail
+    assert len(loaded.input_sha256) == 64
+
+
+def test_compute_backend_probe_and_remote_bundle_export(tmp_path: Path) -> None:
+    caps = detect_compute_capabilities()
+    assert caps.cpu_count >= 1
+    assert "local_cpu" in caps.recommended_modes
+    assert "remote_bundle" in caps.recommended_modes
+
+    inp = tmp_path / "receptor.pdbqt"
+    inp.write_text("REMARK TEST\n", encoding="utf-8")
+    backend = ComputeBackend(mode="remote_bundle", slurm_partition="gpu_a100", gpus=1)
+    bundle = backend.build_remote_bundle(
+        out_dir=tmp_path / "bundle_out",
+        engine_name="boltz2",
+        job_name="egfr_series",
+        input_files=[inp],
+        command_lines=["boltz predict inputs/job.yaml --out_dir outputs"],
+    )
+    assert bundle["mode"] == "remote_bundle"
+    assert Path(bundle["slurm_script"]).exists()
+    assert Path(bundle["local_script"]).exists()
+    assert Path(bundle["manifest_path"]).exists()
+    assert "#SBATCH --gres=gpu:1" in Path(bundle["slurm_script"]).read_text(encoding="utf-8")

@@ -1,0 +1,39 @@
+# FigDock
+
+> Open-source (`MIT`, zero GPL), local-first AI-native molecular docking, virtual screening & five-stage CADD affinity funnel workbench with real PoseBusters v0.6.5 physical gating, scale-separated consensus ranking, OpenFE RBFE perturbation network planning, FigMOL Studio triage handoff, a local React/FastAPI Studio, a 12-command Typer CLI, and a 14-tool Model Context Protocol (MCP) server.
+
+- Repository: https://github.com/cihebiyql/figdock
+- License: MIT (zero GPL runtime dependencies or bundled binaries)
+- Privacy: 100% local-first on `127.0.0.1` (`--offline` / `FIGDOCK_OFFLINE=1` air-gap mode and `FIGDOCK_ALLOWED_ROOTS` workspace jail supported)
+
+## Five-Stage CADD Affinity Funnel
+1. **Receptor & Ligand Prep**: `gemmi` (MPL-2.0) cleaning with explicit catalytic metal & cofactor protection, mmCIF `_chem_comp_bond` native ligand extraction, `PDB2PQR>=3.0.0` + `PROPKA` / `Hydride` pH protonation, honest per-residue overrides (`HID/HIE/HIP/CYM/LYN`), `RDKit MolStandardize` + PAINS/Brenk + covalent warheads + `Dimorphite-DL v2.1.0` (Apache-2.0) + `ETKDGv3`/`MMFF94s` + `Meeko>=0.9.0` (LGPL-2.1) PDBQT compilation.
+2. **Pocket & Search Box**: reference-ligand AABB, `(chain, auth_seq, icode)` residue selection, external `fpocket`/`P2Rank` (MIT), or 3D `Gemmi + SciPy` buried-cavity alpha-voxel fallback.
+3. **Multi-Engine Docking & Co-Folding + SQLite Job Ledger**: AutoDock Vina v1.2.7 (`Apache-2.0`), Uni-Dock (`Apache-2.0`), Boltz-2 (`MIT`), Chai-1 (`Apache-2.0`, `remote_bundle` export & output parsing), and optional user-installed external GNINA CLI (`FIGDOCK_GNINA_BIN`, `shell=False`, never bundled). Honest availability checks & self-contained Slurm `remote_bundle` export.
+4. **Physical Gating & Honest Consensus Ranking**: `PoseBusters v0.6.5` hard gate, real Shrake–Rupley `rdFreeSASA` buried ΔSASA, donor–acceptor H-bonds (`D–H···A ≥ 120°`), symmetry-aware heavy-atom RMSD, Kabsch receptor Cα alignment for Dual-Paradigm Consensus (`<= 2.0 Å`), Pareto frontier, and tie-safe average-rank (`scipy.stats.rankdata`) median-imputed ordinal consensus scoring.
+5. **OpenFE RBFE Bridge & FigMOL Studio Handoff**: MST/Star/LOMAP perturbation graphs (`Kartograf` or honest `rdkit_2d_mcs_fallback`), 3D MCS alignment, RED alerts on net-charge changes (`Δcharge != 0`) and macrocycle perturbations, `run_openfe_planned.py` cluster bundle, `openfe gather --report dg` import, and `figdock_triage_bundle` export for `figmol triage <dir>`.
+
+## CLI Commands (`figdock`)
+- `figdock version`
+- `figdock engines [--json]`
+- `figdock open [--port 8767] [--offline] [--no-browser] [--work-dir DIR]`
+- `figdock prep-receptor <RECEPTOR_OR_PDB_ID> [-o DIR] [--ph 7.4] [--keep-metals/--drop-metals] [--keep-cofactors/--drop-cofactors] [--keep-bridge-waters] [--protonation auto|pdb2pqr|hydride|reduce]`
+- `figdock prep-ligands <INPUT_FILE> [-o DIR] [--ph 7.4] [--ph-window 0.5] [--seed 2026]`
+- `figdock pocket <RECEPTOR> [--ref-ligand FILE | --residues A:766,A:769 | --blind] [--padding 4.0]`
+- `figdock dock -r <RECEPTOR> -l <LIGANDS> [-o DIR] [-e auto|vina|unidock|boltz2|chai1|gnina_ext_cli] [--mode auto|local|remote_bundle] [--scoring vina|vinardo] [--exhaustiveness 8] [--seed 2026]`
+- `figdock validate -r <RECEPTOR> -p <POSE_SDF> [--ref REF_SDF]`
+- `figdock consensus -r <RECEPTOR> <POSE_SDFS...> [--ref REF_SDF] [--hard-pb-gate/--no-hard-pb-gate]`
+- `figdock openfe-export <LIGAND_SDFS...> [-r RECEPTOR] [-o DIR] [--topology mst|star|lomap]`
+- `figdock handoff-figmol -r <RECEPTOR> <POSE_SDFS...> [-o DIR] [--skip-validate]`
+- `figdock mcp-install <claude|cursor|codex>`
+
+## 14 MCP Tools (`figdock-mcp`)
+`check_engines`, `prepare_receptor`, `prepare_ligands`, `define_pocket_box`, `detect_pockets`, `submit_docking_job`, `get_job_status`, `list_jobs`, `cancel_job`, `validate_poses`, `rank_consensus`, `export_openfe_network`, `export_figmol_bundle`, `export_report`.
+
+## Key Documentation
+- [README.md](https://github.com/cihebiyql/figdock/blob/main/README.md)
+- [Benchmark Attribution](https://github.com/cihebiyql/figdock/blob/main/benchmarks/ATTRIBUTION.md)
+- [Security Policy](https://github.com/cihebiyql/figdock/blob/main/SECURITY.md)
+- [Third-Party Notices](https://github.com/cihebiyql/figdock/blob/main/THIRD_PARTY_NOTICES.md)
+- [Changelog](https://github.com/cihebiyql/figdock/blob/main/CHANGELOG.md)
+- [Contributing](https://github.com/cihebiyql/figdock/blob/main/CONTRIBUTING.md)

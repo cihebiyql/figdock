@@ -1,0 +1,164 @@
+[build-system]
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "figdock"
+version = "0.1.0"
+description = "Open-source local-first AI-native molecular docking, virtual screening & CADD affinity funnel workbench with 14-tool MCP server (MIT, zero GPL)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+requires-python = ">=3.11"
+authors = [{ name = "Qiule Yu", email = "cihebiyql@users.noreply.github.com" }]
+keywords = [
+    "molecular-docking",
+    "virtual-screening",
+    "cadd",
+    "drug-discovery",
+    "autodock-vina",
+    "boltz-2",
+    "posebusters",
+    "openfe",
+    "rdkit",
+    "meeko",
+    "dimorphite-dl",
+    "mcp-server",
+    "local-first",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "Typing :: Typed",
+]
+dependencies = [
+    "numpy>=1.26.0",
+    "scipy>=1.12.0",
+    "pandas>=2.0.0",
+    "networkx>=3.0",
+    "pydantic>=2.7.0",
+    "pyyaml>=6.0.1",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "python-multipart>=0.0.9",
+    "typer>=0.12.0",
+    "rich>=13.7.0",
+    "mcp>=1.26.0",
+    "httpx>=0.27.0",
+    "gemmi>=0.6.6",
+    "rdkit>=2024.3.1",
+    "meeko>=0.9.0",
+    "dimorphite-dl>=2.1.0",
+    "posebusters>=0.6.5",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.9.0",
+    "mypy>=1.13.0",
+    "build>=1.2.0",
+    "twine>=5.0.0",
+]
+prep = [
+    "hydride>=1.2.0",
+    "pdb2pqr>=3.0.0",
+]
+docking = [
+    "vina>=1.2.5; sys_platform != 'win32'",
+]
+ai = [
+    "boltz>=2.0.0",
+    "chai-lab>=0.5.0",
+]
+physics = [
+    "openmm>=8.1.0",
+    "mdanalysis>=2.8.0",
+]
+openfe = [
+    "openfe>=1.0.0",
+    "gufe>=1.0.0",
+    "kartograf>=1.0.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/cihebiyql/figdock"
+Repository = "https://github.com/cihebiyql/figdock"
+Issues = "https://github.com/cihebiyql/figdock/issues"
+Documentation = "https://github.com/cihebiyql/figdock#readme"
+Changelog = "https://github.com/cihebiyql/figdock/blob/main/CHANGELOG.md"
+
+[project.scripts]
+figdock = "figdock.cli:app"
+figdock-mcp = "figdock.mcp_server.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/figdock"]
+artifacts = [
+    "src/figdock/static_ui/**",
+    "src/figdock/py.typed",
+]
+
+[tool.hatch.build.targets.wheel.force-include]
+"benchmarks" = "figdock/benchmarks"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/figdock/**",
+    "tests/**",
+    "benchmarks/**",
+    "web/src/**",
+    "web/index.html",
+    "web/package.json",
+    "web/package-lock.json",
+    "web/tsconfig.json",
+    "web/vite.config.ts",
+    "packaging/**",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "README.md",
+    "CHANGELOG.md",
+    "CITATION.cff",
+    "CODE_OF_CONDUCT.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "llms.txt",
+    "pyproject.toml",
+]
+exclude = [
+    "web/node_modules",
+    "web/tsconfig.tsbuildinfo",
+]
+artifacts = [
+    "src/figdock/static_ui/**",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+src = ["src", "tests", "packaging"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501", "B008", "SIM105", "SIM108"]
+
+[tool.mypy]
+python_version = "3.11"
+no_site_packages = true
+ignore_missing_imports = true
+warn_unused_ignores = true
+check_untyped_defs = false
