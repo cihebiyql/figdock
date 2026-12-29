@@ -290,6 +290,39 @@ def test_gate_accepts_linux_twine_keyring_transitives() -> None:
     assert report.ok, [v.format() for v in report.violations]
 
 
+def test_extract_python_dist_license_handles_multiline_apache_trove_and_hidden_nc() -> None:
+    """Ensure multi-line Apache-2.0 text, Trove classifiers, and hidden NonCommercial/GPL riders are classified strictly."""
+    import email.message
+
+    gate = _load_gate_module()
+    policy = gate.load_policy(POLICY_FILE)
+
+    apache_meta = email.message.Message()
+    apache_meta["License"] = "\n                                 Apache License\n                           Version 2.0, January 2004\n"
+    apache_lic = gate.extract_python_dist_license(apache_meta)
+    assert apache_lic == "Apache-2.0"
+    assert gate.evaluate_spdx_expression(apache_lic, policy)[0] == "green"
+
+    trove_meta = email.message.Message()
+    trove_meta["Classifier"] = "License :: OSI Approved :: MIT License"
+    trove_lic = gate.extract_python_dist_license(trove_meta)
+    assert trove_lic == "MIT"
+    assert gate.evaluate_spdx_expression(trove_lic, policy)[0] == "green"
+
+    hidden_nc = email.message.Message()
+    hidden_nc["Classifier"] = "License :: OSI Approved :: MIT License"
+    hidden_nc["License"] = "MIT License\n\nRestrictions: Non-Commercial / Academic Use Only.\n"
+    nc_lic = gate.extract_python_dist_license(hidden_nc)
+    assert gate.evaluate_spdx_expression(nc_lic, policy)[0] == "denied"
+
+    gpl_mentions_lgpl = email.message.Message()
+    gpl_mentions_lgpl["Classifier"] = "License :: OSI Approved :: MIT License"
+    gpl_mentions_lgpl["License"] = "GNU General\nPublic License version 3 (not the GNU Lesser General Public License).\n"
+    gpl_lic = gate.extract_python_dist_license(gpl_mentions_lgpl)
+    assert gpl_lic == "GPL-3.0-only"
+    assert gate.evaluate_spdx_expression(gpl_lic, policy)[0] == "denied"
+
+
 def test_sqlite_job_store_persistence_and_cancellation(tmp_path: Path) -> None:
     db_file = tmp_path / "jobs.sqlite"
     store = JobStore(db_path=db_file, max_workers=1)

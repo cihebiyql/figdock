@@ -70,17 +70,44 @@ jobs:
       - name: Audit optional extras (ai, physics, openfe) PyPI license metadata against license_ci_policy.json
         run: |
           python -c "
-          import importlib.util, json, urllib.request
+          import email.message, importlib.util, io, json, sys, urllib.request, zipfile
           from pathlib import Path
           spec = importlib.util.spec_from_file_location('gate', Path('packaging/collect_third_party_notices.py'))
-          gate = importlib.util.module_from_spec(spec); spec.loader.exec_module(gate)
+          gate = importlib.util.module_from_spec(spec)
+          sys.modules[spec.name] = gate
+          spec.loader.exec_module(gate)
           pol = gate.load_policy(Path('packaging/license_ci_policy.json'))
+          headers = {'User-Agent': 'figdock-ci/0.2'}
           for pkg in ['boltz', 'chai-lab', 'openmm', 'mdanalysis', 'openfe', 'gufe', 'kartograf']:
-              req = urllib.request.Request(f'https://pypi.org/pypi/{pkg}/json', headers={'User-Agent': 'figdock-ci/0.2'})
-              info = json.loads(urllib.request.urlopen(req, timeout=15).read())['info']
-              lic = info.get('license_expression') or info.get('license') or ' OR '.join(c for c in (info.get('classifiers') or []) if c.startswith('License ::'))
-              tier, norm = gate.evaluate_spdx_expression(str(lic)[:120], pol)
-              print(f'OPTIONAL-AUDIT {pkg}=={info.get(\"version\")}: tier={tier} lic={norm[:80]}')
+              req = urllib.request.Request(f'https://pypi.org/pypi/{pkg}/json', headers=headers)
+              data = json.loads(urllib.request.urlopen(req, timeout=15).read())
+              info = data['info']
+              meta = email.message.Message()
+              if info.get('license_expression'):
+                  meta['License-Expression'] = str(info['license_expression'])
+              for c in info.get('classifiers') or []:
+                  meta['Classifier'] = str(c)
+              if info.get('license'):
+                  meta['License'] = str(info['license'])
+              lic = gate.extract_python_dist_license(meta)
+              if lic == 'NO-LICENSE' and info.get('license_files'):
+                  whl = next((u for u in (data.get('urls') or []) if u.get('packagetype') == 'bdist_wheel'), None)
+                  if whl:
+                      raw = urllib.request.urlopen(urllib.request.Request(whl['url'], headers=headers), timeout=30).read()
+                      with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                          parts = []
+                          for name in sorted(zf.namelist()):
+                              if name.endswith('/'):
+                                  continue
+                              if '.dist-info/licenses/' in name or ('.dist-info/' in name and Path(name).name.upper().startswith(('LICENSE', 'LICENCE', 'COPYING'))):
+                                  lm = email.message.Message()
+                                  lm['License'] = zf.read(name).decode('utf-8', errors='replace')
+                                  parts.append(gate.extract_python_dist_license(lm))
+                          if parts:
+                              lic = ' AND '.join(dict.fromkeys(parts))
+              tier, norm = gate.evaluate_spdx_expression(lic, pol)
+              ver = info.get('version')
+              print(f'OPTIONAL-AUDIT {pkg}=={ver}: tier={tier} lic={norm[:80]}')
               assert tier in ('green', 'yellow'), f'Optional extra {pkg} failed policy: {tier} ({norm})'
           "
       - name: Clean-venv wheel install smoke test (verifies static UI, 16-tool MCP, zero undeclared deps & bundled benchmarks)

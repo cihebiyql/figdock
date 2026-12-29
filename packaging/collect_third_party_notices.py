@@ -415,29 +415,32 @@ def extract_python_dist_license(meta: Any) -> str:
 
     raw_lic = (meta.get("License") or "").strip()
     first_line = raw_lic.splitlines()[0].strip() if raw_lic else ""
+    is_single_line = "\n" not in raw_lic
 
-    if first_line and len(first_line) <= 64 and not first_line.lower().startswith("copyright"):
+    if is_single_line and first_line and len(first_line) <= 64 and not first_line.lower().startswith("copyright"):
         cand = _canonicalize_single_token(first_line)
         if cand != "UNKNOWN":
             if mapped_cls and any(x.startswith(("GPL", "AGPL")) for x in mapped_cls):
                 return " AND ".join(dict.fromkeys([cand, *mapped_cls]))
             return first_line
 
+    head = re.sub(r"\s+", " ", raw_lic[:600]).upper() if raw_lic else ""
+    if head:
+        if "GNU AFFERO GENERAL PUBLIC LICENSE" in head:
+            return "AGPL-3.0-only"
+        if "GNU GENERAL PUBLIC LICENSE" in head:
+            return "GPL-3.0-only" if "VERSION 3" in head else "GPL-2.0-only"
+        if "NON-COMMERCIAL" in head or "NONCOMMERCIAL" in head or "ACADEMIC USE ONLY" in head:
+            return "NonCommercial"
+
     if mapped_cls:
         if any(x.startswith(("GPL", "AGPL")) for x in mapped_cls):
             return " AND ".join(mapped_cls)
         return " OR ".join(mapped_cls)
 
-    if raw_lic:
-        head = raw_lic[:600].upper()
-        if "GNU AFFERO GENERAL PUBLIC LICENSE" in head:
-            return "AGPL-3.0-only"
+    if head:
         if "GNU LESSER GENERAL PUBLIC LICENSE" in head:
             return "LGPL-3.0-or-later" if "VERSION 3" in head else "LGPL-2.1-or-later"
-        if "GNU GENERAL PUBLIC LICENSE" in head:
-            return "GPL-3.0-only" if "VERSION 3" in head else "GPL-2.0-only"
-        if "NON-COMMERCIAL" in head or "NONCOMMERCIAL" in head or "ACADEMIC USE ONLY" in head:
-            return "NonCommercial"
         if "PERMISSION IS HEREBY GRANTED, FREE OF CHARGE" in head:
             return "MIT"
         if "REDISTRIBUTION AND USE IN SOURCE AND BINARY FORMS" in head:
@@ -446,6 +449,10 @@ def extract_python_dist_license(meta: Any) -> str:
             return "Apache-2.0"
         if "MOZILLA PUBLIC LICENSE" in head and "2.0" in head:
             return "MPL-2.0"
+        if first_line and len(first_line) <= 64 and not first_line.lower().startswith("copyright"):
+            cand = _canonicalize_single_token(first_line)
+            if cand != "UNKNOWN" and cand != first_line:
+                return first_line
 
     return "NO-LICENSE"
 
