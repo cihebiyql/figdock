@@ -21,11 +21,17 @@ from typing import Any
 import gemmi
 import yaml
 from rdkit import Chem
+from rdkit.Chem import AllChem
 
 from figdock.compat import safe_write_sdf
 from figdock.engines.base import BaseDockingEngine, EngineStatus, PoseResult
 from figdock.jobs.compute_backend import ComputeBackend, plan_staged_input_names
-from figdock.science.receptor_prep import PROTECTED_COFACTORS, PROTECTED_METALS
+from figdock.science.receptor_prep import (
+    PROTECTED_COFACTORS,
+    PROTECTED_METALS,
+    _build_rdkit_mol_from_gemmi_residue,
+    _parse_cif_chem_comp_bonds,
+)
 from figdock.science.validation_rank import infer_parent_id
 from figdock.security import resolve_executable, run_safe_subprocess, sanitize_identifier, validate_safe_path
 
@@ -150,6 +156,7 @@ def validate_boltz2_yaml_schema(doc: dict[str, Any]) -> list[str]:
 
     protein_lens: dict[str, int] = {}
     ligand_ids: set[str] = set()
+    seen_all_ids: set[str] = set()
     for entry in seqs:
         if not isinstance(entry, dict) or len(entry) != 1:
             errors.append(f"Invalid sequence entry: {entry}")
@@ -159,6 +166,10 @@ def validate_boltz2_yaml_schema(doc: dict[str, Any]) -> list[str]:
             errors.append(f"Unknown sequence entity `{kind}`.")
         cid = body.get("id")
         cids = [cid] if isinstance(cid, str) else [str(c) for c in (cid or [])]
+        for c in cids:
+            if c in seen_all_ids:
+                errors.append(f"Duplicate chain ID `{c}` in Boltz-2 sequences.")
+            seen_all_ids.add(c)
         if kind == "protein":
             seq_s = str(body.get("sequence") or "")
             if not seq_s:
@@ -206,13 +217,21 @@ def _next_free_chain_id(used: set[str]) -> str:
     return f"L{idx}"
 
 
-def _extract_ligand_sdf_from_cif(cif_path: Path, out_sdf: Path, ligand_chain: str | None = None) -> Path | None:
-    """Extract the largest organic non-polymer ligand from a Boltz-2 output mmCIF to 3D SDF."""
+def _extract_ligand_sdf_from_cif(
+    cif_path: Path,
+    out_sdf: Path,
+    ligand_chain: str | None = None,
+    template_smiles: str | None = None,
+) -> Path | None:
+    """Extract the largest organic non-polymer ligand from a Boltz-2 output mmCIF to 3D SDF with accurate bond orders & explicit Hs."""
     try:
         st = gemmi.read_structure(str(cif_path))
         if len(st) == 0:
             return None
+        cif_bonds_map, cif_charges_map = _parse_cif_chem_comp_bonds(cif_path)
         best_res: tuple[int, str, gemmi.Residue] | None = None
+        # Strict chain fidelity: when `ligand_chain` is explicitly declared, NEVER silently fall back to an arbitrary chain
+        # (which could misidentify a large receptor cofactor such as HEM/FAD as the ligand!).
         for chain in st[0]:
             if ligand_chain and chain.name != ligand_chain:
                 continue
@@ -233,9 +252,27 @@ def _extract_ligand_sdf_from_cif(cif_path: Path, out_sdf: Path, ligand_chain: st
         c = gemmi.Chain(ch_name)
         c.add_residue(res.clone())
         lig_st[0].add_chain(c)
-        mol = Chem.MolFromPDBBlock(lig_st.make_pdb_string(), sanitize=True, removeHs=False, proximityBonding=True)
+        rkey = res.name.strip().upper()
+        has_cif_bonds = bool(cif_bonds_map.get(rkey))
+        mol = _build_rdkit_mol_from_gemmi_residue(
+            res,
+            cif_bonds_map.get(rkey),
+            cif_charges_map.get(rkey),
+            lig_st.make_pdb_string(),
+        )
         if mol is None:
             return None
+        # Restore exact aromatic/double bond orders from manifest SMILES template when mmCIF lacks `_chem_comp_bond`!
+        if not has_cif_bonds and template_smiles:
+            tmpl = Chem.MolFromSmiles(template_smiles)
+            if tmpl is not None:
+                try:
+                    mol = AllChem.AssignBondOrdersFromTemplate(tmpl, Chem.RemoveHs(mol))
+                except Exception:
+                    pass
+        if not any(a.GetAtomicNum() == 1 for a in mol.GetAtoms()):
+            mol = Chem.AddHs(mol, addCoords=True)
+        out_sdf.parent.mkdir(parents=True, exist_ok=True)
         safe_write_sdf([mol], out_sdf)
         return out_sdf
     except Exception:
@@ -291,23 +328,31 @@ class Boltz2Engine(BaseDockingEngine):
         covalent_bonds: list[dict[str, Any]] | None = None,
         include_cofactors: bool = True,
         predict_affinity: bool = True,
+        on_chain_break: str = "warn",
     ) -> dict[str, Any]:
         out_dir = validate_safe_path(output_dir, allow_dir=True)
         out_dir.mkdir(parents=True, exist_ok=True)
 
         prep_warnings: list[str] = []
         if protein_sequences:
-            chains: list[dict[str, Any]] = [
-                {
-                    "chain_id": sanitize_identifier(str(p.get("chain_id") or "A"), fallback="A", max_len=4),
-                    "sequence": str(p["sequence"]).strip().upper(),
-                    "auth_to_seq_idx": p.get("auth_to_seq_idx") or {},
-                    "chain_breaks": p.get("chain_breaks") or [],
-                    "cofactors": p.get("cofactors") or [],
-                }
-                for p in protein_sequences
-                if str(p.get("sequence") or "").strip()
-            ]
+            chains: list[dict[str, Any]] = []
+            seen_chain_ids: set[str] = set()
+            for p in protein_sequences:
+                if not str(p.get("sequence") or "").strip():
+                    continue
+                cid = sanitize_identifier(str(p.get("chain_id") or "A"), fallback="A", max_len=4)
+                if cid in seen_chain_ids:
+                    raise ValueError(f"Duplicate sanitized protein chain ID `{cid}` in Boltz-2 input.")
+                seen_chain_ids.add(cid)
+                chains.append(
+                    {
+                        "chain_id": cid,
+                        "sequence": str(p["sequence"]).strip().upper(),
+                        "auth_to_seq_idx": p.get("auth_to_seq_idx") or {},
+                        "chain_breaks": p.get("chain_breaks") or [],
+                        "cofactors": p.get("cofactors") or [],
+                    }
+                )
         elif receptor_path is not None:
             chains = extract_protein_sequences_from_structure(Path(receptor_path))
         else:
@@ -318,10 +363,13 @@ class Boltz2Engine(BaseDockingEngine):
 
         for c in chains:
             if c.get("chain_breaks"):
-                prep_warnings.append(
+                msg = (
                     f"Chain {c['chain_id']} has {len(c['chain_breaks'])} backbone gap(s) in crystal structure; "
                     "Boltz-2 sequence reflects observed residues and pocket contact indices are mapped strictly to 1-based sequence positions."
                 )
+                if on_chain_break == "reject":
+                    raise ValueError(f"Chain break policy `reject` triggered: {msg}")
+                prep_warnings.append(msg)
 
         # Convert auth_seq pocket_residues into exact 1-based Boltz-2 sequence indices when supplied!
         resolved_contacts: list[list[Any]] | None = pocket_contacts
@@ -393,6 +441,15 @@ class Boltz2Engine(BaseDockingEngine):
                 }
             )
 
+        # Persist parent_id & SMILES template manifest so `parse_outputs()` preserves parent_ids AND exact bond orders!
+        parent_map = {j["ligand_id"]: j["parent_id"] for j in yaml_files}
+        smiles_map = {j["ligand_id"]: j["smiles"] for j in yaml_files if j.get("smiles")}
+        (out_dir / "boltz2_job_manifest.json").write_text(
+            json.dumps({"ligand_chain": lig_chain, "parent_map": parent_map, "smiles_map": smiles_map}, indent=2) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+
         return {
             "engine": "boltz2",
             "output_dir": str(out_dir),
@@ -401,6 +458,8 @@ class Boltz2Engine(BaseDockingEngine):
             "cofactor_count": len(cofactor_entries),
             "predict_affinity": bool(predict_affinity),
             "yaml_jobs": yaml_files,
+            "parent_map": parent_map,
+            "smiles_map": smiles_map,
             "warnings": prep_warnings,
         }
 
@@ -440,6 +499,10 @@ class Boltz2Engine(BaseDockingEngine):
         )
         out_dir = Path(prep["output_dir"])
         pred_out = out_dir / "predictions"
+        if pred_out.exists():
+            import shutil
+
+            shutil.rmtree(pred_out, ignore_errors=True)
         pred_out.mkdir(exist_ok=True)
 
         for job in prep["yaml_jobs"]:
@@ -460,7 +523,7 @@ class Boltz2Engine(BaseDockingEngine):
             if proc.returncode != 0:
                 raise RuntimeError(f"Boltz-2 execution failed for {job['ligand_id']}: {(proc.stderr or proc.stdout)[:600]}")
 
-        poses = self.parse_outputs(pred_out, ligand_chain=prep["ligand_chain"])
+        poses = self.parse_outputs(pred_out, ligand_chain=prep["ligand_chain"], parent_map=prep.get("parent_map"))
         return {
             "mode": "local",
             "engine": "boltz2",
@@ -483,6 +546,7 @@ class Boltz2Engine(BaseDockingEngine):
         covalent_bonds: list[dict[str, Any]] | None = None,
         predict_affinity: bool = True,
         slurm_partition: str = "gpu",
+        gpu_profile: str = "rtx4090",
         use_msa_server: bool = False,
     ) -> dict[str, Any]:
         prep = self.prepare_inputs(
@@ -502,7 +566,7 @@ class Boltz2Engine(BaseDockingEngine):
             f"boltz predict {shlex.quote(rel_staged)} --out_dir outputs{msa_flag}"
             for _, rel_staged in planned
         ]
-        backend = ComputeBackend(mode="remote_bundle", slurm_partition=slurm_partition, gpus=1)
+        backend = ComputeBackend(mode="remote_bundle", slurm_partition=slurm_partition, gpus=1, gpu_profile=gpu_profile)  # type: ignore[arg-type]
         bundle = backend.build_remote_bundle(
             out_dir=Path(output_dir),
             engine_name="boltz2",
@@ -513,6 +577,8 @@ class Boltz2Engine(BaseDockingEngine):
                 "ligand_chain": prep["ligand_chain"],
                 "predict_affinity": predict_affinity,
                 "yaml_count": len(input_files),
+                "parent_map": prep.get("parent_map") or {},
+                "smiles_map": prep.get("smiles_map") or {},
                 "warnings": prep["warnings"],
             },
         )
@@ -523,6 +589,26 @@ class Boltz2Engine(BaseDockingEngine):
     def parse_outputs(self, output_dir: Path, **kwargs: Any) -> list[PoseResult]:
         safe_dir = validate_safe_path(output_dir, must_exist=True, allow_dir=True)
         lig_chain = kwargs.get("ligand_chain")
+        extract_dir_arg = kwargs.get("extract_dir")
+        extract_dir = validate_safe_path(extract_dir_arg, allow_dir=True) if extract_dir_arg else None
+        if extract_dir is not None:
+            extract_dir.mkdir(parents=True, exist_ok=True)
+        parent_map: dict[str, str] = dict(kwargs.get("parent_map") or {})
+        smiles_map: dict[str, str] = dict(kwargs.get("smiles_map") or {})
+        for cand_m in (safe_dir / "boltz2_job_manifest.json", safe_dir.parent / "boltz2_job_manifest.json", safe_dir.parent / "bundle_manifest.json"):
+            if cand_m.exists():
+                try:
+                    mdata = json.loads(cand_m.read_text(encoding="utf-8"))
+                    if not lig_chain:
+                        lig_chain = mdata.get("ligand_chain") or (mdata.get("metadata") or {}).get("ligand_chain")
+                    pm = mdata.get("parent_map") or (mdata.get("metadata") or {}).get("parent_map") or {}
+                    for k, v in pm.items():
+                        parent_map.setdefault(str(k), str(v))
+                    sm = mdata.get("smiles_map") or (mdata.get("metadata") or {}).get("smiles_map") or {}
+                    for k, v in sm.items():
+                        smiles_map.setdefault(str(k), str(v))
+                except Exception:
+                    pass
         poses: list[PoseResult] = []
 
         for cif_path in sorted(safe_dir.rglob("*.cif")):
@@ -545,8 +631,18 @@ class Boltz2Engine(BaseDockingEngine):
                     aff_data = json.loads(cand.read_text(encoding="utf-8"))
                     break
 
-            sdf_out = parent / f"{stem}_ligand.sdf"
-            extracted_sdf = _extract_ligand_sdf_from_cif(cif_path, sdf_out, ligand_chain=lig_chain)
+            # Write extracted SDF into extract_dir when provided so sealed `outputs/` directories are NEVER mutated!
+            sdf_out = (extract_dir / f"{stem}_ligand.sdf") if extract_dir is not None else (parent / f"{stem}_ligand.sdf")
+            extracted_sdf = _extract_ligand_sdf_from_cif(
+                cif_path,
+                sdf_out,
+                ligand_chain=lig_chain,
+                template_smiles=smiles_map.get(lid),
+            )
+            if extracted_sdf is None and lig_chain:
+                raise ValueError(
+                    f"Boltz-2 explicit ligand_chain `{lig_chain}` did not contain an extractable organic ligand in `{cif_path.name}`."
+                )
             aff_val = aff_data.get("affinity_pred_value")
             aff_prob = aff_data.get("affinity_probability_binary")
             iptm = conf_data.get("iptm")
@@ -555,7 +651,7 @@ class Boltz2Engine(BaseDockingEngine):
             poses.append(
                 PoseResult(
                     ligand_id=lid,
-                    parent_id=infer_parent_id(lid, sdf_path=extracted_sdf),
+                    parent_id=infer_parent_id(lid, explicit_parent_id=parent_map.get(lid), sdf_path=extracted_sdf),
                     engine="boltz2",
                     pose_rank=pose_rank,
                     sdf_path=str(extracted_sdf) if extracted_sdf else "",

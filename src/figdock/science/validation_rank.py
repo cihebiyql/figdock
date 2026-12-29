@@ -6,13 +6,15 @@ Anti-toy & scientific honesty guarantees:
   - Computes real Shrake-Rupley buried ΔSASA (A^2) via RDKit `rdFreeSASA.CalcSASA` (free ligand minus pocket-complex ligand SASA).
   - Computes geometric H-bonds enforcing donor/acceptor complementarity and D-H...A angle >= 120 deg when hydrogens are present.
   - NEVER blends incompatible units (Vina kcal/mol vs Boltz-2 log10(IC50 uM) proxy vs Chai-1 aggregate) into fake kcal/mol;
-    ranks fairly via median-imputed ordinal rank averaging + Pareto frontier.
+    ranks fairly via evidence-weighted ordinal rank averaging (conservatively shrunk by `evidence_fraction`) + Pareto frontier.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import math
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -25,9 +27,22 @@ from scipy.spatial import cKDTree
 from scipy.stats import rankdata
 
 from figdock.compat import ensure_rdkit_ascii_data_dir, safe_read_pdb_mol, safe_read_sdf, safe_write_sdf
+from figdock.science.receptor_prep import PROTECTED_COFACTORS
 from figdock.security import validate_safe_path
 
-_VARIANT_SUFFIX_RE = re.compile(r"_p\d+_t\d+_s\d+$")
+_VARIANT_SUFFIX_RE = re.compile(r"_p\d+_t\d+_s\d+(?:_c\d+)?(?:_s\d+)?$")
+# Element-specific metal clash thresholds (A, matching receptor_prep._METAL_COORD_SPECS)
+_METAL_CLASH_MIN_A: dict[str, float] = {
+    "ZN": 1.65,
+    "FE": 1.65,
+    "MG": 1.70,
+    "CA": 1.95,
+    "MN": 1.75,
+    "CU": 1.65,
+    "NI": 1.65,
+    "CO": 1.65,
+}
+_METAL_ELEMENTS = set(_METAL_CLASH_MIN_A.keys())
 _PERIODIC_TABLE = Chem.GetPeriodicTable()
 _CIGAR_TOKEN_RE = re.compile(r"(\d+)([MID])")
 _STD_AA_ALIAS = {
@@ -236,6 +251,8 @@ def _compute_real_shrake_rupley_dsasa(
 
     # 1. Free ligand SASA (Shrake-Rupley probe radius 1.4 A)
     lig_copy = Chem.Mol(lig_mol_no_h)
+    lig_copy.UpdatePropertyCache(strict=False)
+    Chem.FastFindRings(lig_copy)
     lig_radii = list(rdFreeSASA.classifyAtoms(lig_copy))
     if len(lig_radii) != n_lig or any(r <= 0 for r in lig_radii):
         lig_radii = [float(_PERIODIC_TABLE.GetRvdw(lig_copy.GetAtomWithIdx(i).GetAtomicNum())) for i in range(n_lig)]
@@ -271,7 +288,7 @@ def _compute_real_shrake_rupley_dsasa(
         all_radii.append(float(lig_radii[i]))
 
     for pi in pocket_indices:
-        el = prot_elements[pi]
+        el = prot_elements[pi].strip().capitalize()
         try:
             z = int(_PERIODIC_TABLE.GetAtomicNumber(el))
             rvdw = float(_PERIODIC_TABLE.GetRvdw(z))
@@ -286,6 +303,8 @@ def _compute_real_shrake_rupley_dsasa(
     for idx, (x, y, z) in enumerate(all_coords):
         conf.SetAtomPosition(idx, Point3D(x, y, z))
     cpx.AddConformer(conf, assignId=True)
+    cpx.UpdatePropertyCache(strict=False)
+    Chem.FastFindRings(cpx)
 
     rdFreeSASA.CalcSASA(cpx, all_radii, opts=opts)
     sasa_bound = sum(float(cpx.GetAtomWithIdx(i).GetProp("SASA")) for i in range(n_lig))
@@ -318,6 +337,11 @@ def compute_interface_metrics(pose_sdf: str | Path, receptor_path: str | Path) -
             "contact_atoms_4a": 0,
             "buried_dsasa_a2": 0.0,
             "sasa_method": "rdFreeSASA_ShrakeRupley",
+            "metal_contacts": [],
+            "metal_chelation_count": 0,
+            "min_metal_dist_a": None,
+            "metal_clash_detected": False,
+            "metal_clashes": [],
         }
 
     mol_no_h = Chem.RemoveHs(mol_h)
@@ -328,7 +352,7 @@ def compute_interface_metrics(pose_sdf: str | Path, receptor_path: str | Path) -
         dtype=float,
     )
 
-    # Extract ligand donors (with attached H coordinates) and acceptors (N/O/F with lone pairs / non-positively-charged)
+    # Extract ligand donors strictly WITH explicit H coordinates (never count distance-only unverified H-bonds!)
     lig_donors: list[tuple[np.ndarray, list[np.ndarray]]] = []
     lig_acceptors: list[np.ndarray] = []
     for atom in mol_h.GetAtoms():
@@ -342,17 +366,18 @@ def compute_interface_metrics(pose_sdf: str | Path, receptor_path: str | Path) -
             if nb.GetSymbol() == "H":
                 hp = lconf_h.GetAtomPosition(nb.GetIdx())
                 h_pts.append(np.array([float(hp.x), float(hp.y), float(hp.z)], dtype=float))
-        if h_pts or atom.GetTotalNumHs() > 0:
+        if h_pts:
             lig_donors.append((d_pt, h_pts))
         if sym in ("N", "O", "F") and atom.GetFormalCharge() <= 0:
             lig_acceptors.append(d_pt)
 
-    # Parse receptor heavy atoms + polar donors (bonded H within 1.25 A) & acceptors
+    # Parse receptor heavy atoms + polar donors (bonded H within 1.25 A) & acceptors + metal centers
     st = gemmi.read_structure(str(r_safe))
     prot_coords_list: list[list[float]] = []
     prot_elements: list[str] = []
     prot_h_pts: list[list[float]] = []
     prot_polar_list: list[tuple[np.ndarray, str]] = []
+    rec_metals: list[tuple[np.ndarray, str, str]] = []
     for chain in st[0]:
         for res in chain:
             if res.is_water():
@@ -367,6 +392,10 @@ def compute_interface_metrics(pose_sdf: str | Path, receptor_path: str | Path) -
                 prot_elements.append(el)
                 if el in ("N", "O", "S"):
                     prot_polar_list.append((np.asarray(pt, dtype=float), el))
+                if el in _METAL_ELEMENTS:
+                    ic = (res.seqid.icode or "").strip()
+                    rid = f"{chain.name}:{int(res.seqid.num)}{ic}"
+                    rec_metals.append((np.asarray(pt, dtype=float), el, f"{rid}:{res.name.upper()}"))
 
     if not prot_coords_list:
         return {
@@ -375,6 +404,11 @@ def compute_interface_metrics(pose_sdf: str | Path, receptor_path: str | Path) -
             "contact_atoms_4a": 0,
             "buried_dsasa_a2": 0.0,
             "sasa_method": "rdFreeSASA_ShrakeRupley",
+            "metal_contacts": [],
+            "metal_chelation_count": 0,
+            "min_metal_dist_a": None,
+            "metal_clash_detected": False,
+            "metal_clashes": [],
         }
 
     prot_coords = np.asarray(prot_coords_list, dtype=float)
@@ -399,26 +433,25 @@ def compute_interface_metrics(pose_sdf: str | Path, receptor_path: str | Path) -
         if el in ("N", "O"):
             prot_acceptors.append(p_pt)
 
-    # Count H-bonds with strict donor-acceptor complementarity + D-H...A >= 120 deg (max 1 per unique H)
+    # Count H-bonds with strict explicit-H donor-acceptor complementarity + D-H...A >= 120 deg (max 1 per unique H)
     hbond_count = 0
     if prot_acceptors:
         pa_arr = np.asarray(prot_acceptors, dtype=float)
         pa_tree = cKDTree(pa_arr)
         for d_pt, h_list in lig_donors:
+            if not h_list:
+                continue
             cand_a = pa_tree.query_ball_point(d_pt, r=3.5)
-            if h_list:
-                for h_pt in h_list:
-                    matched = False
-                    for ai in cand_a:
-                        a_pt = pa_arr[ai]
-                        d_da = float(np.linalg.norm(d_pt - a_pt))
-                        if 2.2 <= d_da <= 3.5 and _angle_deg(d_pt, h_pt, a_pt) >= 120.0:
-                            matched = True
-                            break
-                    if matched:
-                        hbond_count += 1
-            elif any(2.2 <= float(np.linalg.norm(d_pt - pa_arr[ai])) <= 3.5 for ai in cand_a):
-                hbond_count += 1
+            for h_pt in h_list:
+                matched = False
+                for ai in cand_a:
+                    a_pt = pa_arr[ai]
+                    d_da = float(np.linalg.norm(d_pt - a_pt))
+                    if 2.2 <= d_da <= 3.5 and _angle_deg(d_pt, h_pt, a_pt) >= 120.0:
+                        matched = True
+                        break
+                if matched:
+                    hbond_count += 1
 
     if lig_acceptors and prot_donors:
         la_arr = np.asarray(lig_acceptors, dtype=float)
@@ -438,13 +471,58 @@ def compute_interface_metrics(pose_sdf: str | Path, receptor_path: str | Path) -
                 if matched:
                     hbond_count += 1
 
+    # Detect docked ligand-to-metal chelation contacts AND element-specific steric metal clashes across ALL heavy atoms!
+    metal_contacts: list[dict[str, Any]] = []
+    metal_clashes: list[dict[str, Any]] = []
+    if rec_metals:
+        for ai in range(mol_no_h.GetNumAtoms()):
+            rd_atom = mol_no_h.GetAtomWithIdx(ai)
+            sym = rd_atom.GetSymbol().upper()
+            formal_q = int(rd_atom.GetFormalCharge())
+            lpt = lig_heavy_pts[ai]
+            for mpt, mel, mlabel in rec_metals:
+                dist = float(np.linalg.norm(lpt - mpt))
+                clash_lim = _METAL_CLASH_MIN_A.get(mel, 1.65)
+                if dist < clash_lim:
+                    metal_clashes.append(
+                        {
+                            "metal": mlabel,
+                            "metal_element": mel,
+                            "ligand_atom_idx": ai,
+                            "ligand_element": sym,
+                            "distance_a": round(dist, 3),
+                            "clash_limit_a": clash_lim,
+                        }
+                    )
+                # True metal chelation requires a lone-pair polar donor (N/O/S with non-positive formal charge; exclude P and NH3+)
+                if sym in ("N", "O", "S") and formal_q <= 0 and clash_lim <= dist <= 2.80:
+                    metal_contacts.append(
+                        {
+                            "metal": mlabel,
+                            "metal_element": mel,
+                            "ligand_atom_idx": ai,
+                            "ligand_element": sym,
+                            "distance_a": round(dist, 3),
+                            "is_clash": False,
+                        }
+                    )
+        metal_contacts.sort(key=lambda c: c["distance_a"])
+        metal_clashes.sort(key=lambda c: c["distance_a"])
+
+    metal_clash = len(metal_clashes) > 0
     dsasa = _compute_real_shrake_rupley_dsasa(mol_no_h, prot_coords, prot_elements)
     return {
         "interface_hbonds": int(hbond_count),
+        "hbond_mode": "explicit_h_angle_120deg",
         "min_protein_dist_a": min_dist,
         "contact_atoms_4a": int(contact_atoms),
         "buried_dsasa_a2": dsasa,
         "sasa_method": "rdFreeSASA_ShrakeRupley",
+        "metal_contacts": metal_contacts,
+        "metal_chelation_count": len(metal_contacts),
+        "min_metal_dist_a": metal_contacts[0]["distance_a"] if metal_contacts else None,
+        "metal_clash_detected": metal_clash,
+        "metal_clashes": metal_clashes,
     }
 
 
@@ -472,6 +550,7 @@ def run_posebusters_gate(
             "pb_total_checks": 0,
             "pb_pass_ratio": 0.0,
             "pb_failed_checks": ["rdkit_sanitization_failed"],
+            "pb_not_evaluated_checks": [],
             "checks": {},
             "engine": "posebusters",
         }
@@ -481,6 +560,18 @@ def run_posebusters_gate(
     else:
         rec_pdb_str = r_safe.read_text(encoding="utf-8", errors="replace")
     rec_mol = Chem.MolFromPDBBlock(rec_pdb_str, removeHs=False, sanitize=False)
+    if rec_mol is None:
+        return {
+            "pb_valid": False,
+            "pb_pass_count": 0,
+            "pb_total_checks": 0,
+            "pb_pass_ratio": 0.0,
+            "pb_failed_checks": ["receptor_rdkit_load_failed"],
+            "pb_not_evaluated_checks": ["all_checks_receptor_load_failed"],
+            "checks": {},
+            "config": "dock",
+            "engine": "posebusters",
+        }
 
     ref_mol: Chem.Mol | None = None
     if ref_safe is not None:
@@ -491,28 +582,49 @@ def run_posebusters_gate(
             ref_mol = next((m for m in rs if m is not None), None)
 
     effective_cfg = "redock" if (config == "redock" and ref_mol is not None) else "dock"
-    buster = PoseBusters(config=effective_cfg, max_workers=0)
-    df = buster.bust(mol_pred=[pose_mol], mol_true=ref_mol, mol_cond=rec_mol, full_report=False)
+    try:
+        buster = PoseBusters(config=effective_cfg, max_workers=0)
+        df = buster.bust(mol_pred=[pose_mol], mol_true=ref_mol, mol_cond=rec_mol, full_report=False)
+    except Exception as exc:
+        return {
+            "pb_valid": False,
+            "pb_pass_count": 0,
+            "pb_total_checks": 0,
+            "pb_pass_ratio": 0.0,
+            "pb_failed_checks": [f"posebusters_exception:{type(exc).__name__}"],
+            "pb_not_evaluated_checks": ["all_checks_exception"],
+            "checks": {},
+            "config": effective_cfg,
+            "engine": "posebusters",
+            "error": str(exc),
+        }
 
-    checks: dict[str, bool] = {}
+    checks: dict[str, bool | None] = {}
     failed: list[str] = []
+    not_evaluated: list[str] = []
     if len(df) > 0:
         row = df.iloc[0]
         for col, val in row.items():
+            col_s = str(col)
             if isinstance(val, (bool, np.bool_)):
                 bval = bool(val)
-                checks[str(col)] = bval
+                checks[col_s] = bval
                 if not bval:
-                    failed.append(str(col))
+                    failed.append(col_s)
+            else:
+                # Preserve NaN / None / unevaluated checks in the denominator (NEVER silently shrink pb_total_checks!)
+                checks[col_s] = None
+                not_evaluated.append(col_s)
 
     total = len(checks)
-    passed = sum(1 for v in checks.values() if v)
+    passed = sum(1 for v in checks.values() if v is True)
     return {
-        "pb_valid": total > 0 and len(failed) == 0,
+        "pb_valid": total > 0 and len(failed) == 0 and len(not_evaluated) == 0,
         "pb_pass_count": passed,
         "pb_total_checks": total,
         "pb_pass_ratio": round(passed / total, 4) if total > 0 else 0.0,
         "pb_failed_checks": failed,
+        "pb_not_evaluated_checks": not_evaluated,
         "checks": checks,
         "config": effective_cfg,
         "engine": "posebusters",
@@ -553,6 +665,29 @@ def relax_pose_openmm(
     p_safe = validate_safe_path(pose_sdf, must_exist=True, allowed_suffixes={".sdf"})
     r_safe = validate_safe_path(receptor_pdb, must_exist=True, allowed_suffixes={".pdb"})
     out_safe = validate_safe_path(output_sdf, allow_dir=False, allowed_suffixes={".sdf"})
+
+    # Pre-flight heteroatom compatibility check: standard OpenFF ff14sb protein parameterization
+    # does not parameterize transition metals or unparameterized cofactors without custom templates.
+    rec_st = gemmi.read_structure(str(r_safe))
+    unsupported_hets = sorted(
+        {
+            res.name.upper()
+            for ch in rec_st[0]
+            for res in ch
+            if not res.is_water()
+            and not (bool(info := gemmi.find_tabulated_residue(res.name)) and info.is_amino_acid())
+        }
+    )
+    if unsupported_hets:
+        return {
+            "available": True,
+            "invoked": False,
+            "unsupported_heteroatoms": unsupported_hets,
+            "reason": (
+                f"Receptor contains non-protein metal/cofactor residue(s) {unsupported_hets} lacking default ff14sb OpenFF parameters; "
+                "provide custom residue templates or strip non-parameterized cofactors before OpenMM minimization."
+            ),
+        }
 
     # Real restrained minimization when OpenMM + OpenFF ARE installed
     import openmm
@@ -648,6 +783,36 @@ def _compute_pareto_flags(rows: list[dict[str, Any]], objectives: list[tuple[str
     return is_pareto
 
 
+def _extract_cofold_receptor_pdb(complex_cif: Path, out_pdb: Path) -> Path | None:
+    """Strip organic ligands from an AI co-folded complex while preserving polymer chains, catalytic metals & cofactors (HEM/FAD/NAD/ATP)."""
+    try:
+        st = gemmi.read_structure(str(complex_cif))
+        if len(st) == 0:
+            return None
+        rec_st = gemmi.Structure()
+        rec_st.name = st.name or complex_cif.stem
+        rec_st.cell = st.cell
+        rec_st.add_model(gemmi.Model("1"))
+        for chain in st[0]:
+            new_ch = gemmi.Chain(chain.name)
+            for res in chain:
+                if res.is_water():
+                    continue
+                rn = res.name.upper()
+                info = gemmi.find_tabulated_residue(rn)
+                is_poly = bool(info) and (info.is_amino_acid() or info.is_nucleic_acid())
+                if is_poly or rn in _METAL_ELEMENTS or rn in PROTECTED_COFACTORS:
+                    new_ch.add_residue(res.clone())
+            if len(new_ch) > 0:
+                rec_st[0].add_chain(new_ch)
+        if len(rec_st[0]) == 0:
+            return None
+        rec_st.write_pdb(str(out_pdb))
+        return out_pdb
+    except Exception:
+        return None
+
+
 def validate_and_rank_poses(
     *,
     poses: list[dict[str, Any]],
@@ -659,54 +824,193 @@ def validate_and_rank_poses(
     """Run PoseBusters + real FreeSASA/H-bond descriptors + cross-engine RMSD + fair scale-separated consensus ranking."""
     rec_safe = validate_safe_path(receptor_path, must_exist=True, allowed_suffixes={".pdb", ".cif", ".mmcif"})
     enriched: list[dict[str, Any]] = []
+    ranking_warnings: list[str] = []
 
-    for pose in poses:
-        item = dict(pose)
-        sdf_p = item.get("sdf_path")
-        item["parent_id"] = infer_parent_id(
-            str(item.get("ligand_id") or "pose"),
-            explicit_parent_id=item.get("parent_id"),
-            sdf_path=sdf_p,
-        )
-        if sdf_p and Path(sdf_p).exists():
-            pb = run_posebusters_gate(
-                pose_sdf=sdf_p,
-                receptor_path=rec_safe,
-                ref_sdf=None,
-                config="dock",
+    with tempfile.TemporaryDirectory(prefix="figdock_cofold_rec_") as cofold_td:
+        cofold_td_p = Path(cofold_td)
+        for pose_idx, pose in enumerate(poses):
+            item = dict(pose)
+            sdf_p = item.get("sdf_path")
+            item["parent_id"] = infer_parent_id(
+                str(item.get("ligand_id") or "pose"),
+                explicit_parent_id=item.get("parent_id"),
+                sdf_path=sdf_p,
             )
-            iface = compute_interface_metrics(sdf_p, rec_safe)
-            item.update(
-                {
-                    "pb_valid": pb["pb_valid"],
-                    "pb_pass_count": pb["pb_pass_count"],
-                    "pb_total_checks": pb["pb_total_checks"],
-                    "pb_pass_ratio": pb["pb_pass_ratio"],
-                    "pb_failed_checks": pb["pb_failed_checks"],
-                    "interface_hbonds": iface["interface_hbonds"],
-                    "min_protein_dist_a": iface["min_protein_dist_a"],
-                    "contact_atoms_4a": iface["contact_atoms_4a"],
-                    "buried_dsasa_a2": iface["buried_dsasa_a2"],
-                    "sasa_method": iface["sasa_method"],
-                }
-            )
-            if ref_ligand_sdf is not None:
-                item["ref_rmsd_a"] = compute_symmetric_heavy_atom_rmsd(sdf_p, ref_ligand_sdf)
-        else:
-            item.setdefault("pb_valid", False)
-            item.setdefault("pb_pass_ratio", 0.0)
-            item.setdefault("pb_failed_checks", ["missing_pose_sdf"])
-            item.setdefault("interface_hbonds", 0)
-            item.setdefault("buried_dsasa_a2", 0.0)
-        enriched.append(item)
+            if sdf_p and Path(sdf_p).exists():
+                # For AI co-folded complexes (Boltz-2 / Chai-1), evaluate PoseBusters & ΔSASA against the pose's OWN
+                # co-folded receptor frame (NOT an unaligned crystal receptor 40 A away!), and Kabsch-align ref_rmsd_a!
+                eval_rec = rec_safe
+                ai_cif = item.get("complex_cif_path")
+                used_own_cofold_frame = False
+                cofold_frame_failed = False
+                if ai_cif and Path(ai_cif).exists():
+                    own_pdb = _extract_cofold_receptor_pdb(Path(ai_cif), cofold_td_p / f"cofold_rec_{pose_idx}.pdb")
+                    if own_pdb is not None:
+                        eval_rec = own_pdb
+                        used_own_cofold_frame = True
+                    else:
+                        cofold_frame_failed = True
 
-    # Cross-engine Dual-Paradigm Consensus check using verified `parent_id` + Kabsch receptor Cα alignment
+                if cofold_frame_failed:
+                    # NEVER silently evaluate an AI co-folded pose against a foreign unaligned crystal receptor!
+                    item.update(
+                        {
+                            "pb_valid": False,
+                            "pb_pass_count": 0,
+                            "pb_total_checks": 0,
+                            "pb_pass_ratio": 0.0,
+                            "pb_failed_checks": ["cofold_frame_extraction_failed"],
+                            "pb_not_evaluated_checks": [],
+                            "interface_hbonds": 0,
+                            "min_protein_dist_a": None,
+                            "contact_atoms_4a": 0,
+                            "buried_dsasa_a2": 0.0,
+                            "sasa_method": "rdFreeSASA_ShrakeRupley",
+                            "metal_chelation_count": 0,
+                            "min_metal_dist_a": None,
+                            "metal_clash_detected": False,
+                            "metal_contacts": [],
+                            "metal_clashes": [],
+                            "evaluated_in_cofold_frame": False,
+                            "cofold_frame_extraction_failed": True,
+                        }
+                    )
+                else:
+                    try:
+                        pb = run_posebusters_gate(
+                            pose_sdf=sdf_p,
+                            receptor_path=eval_rec,
+                            ref_sdf=None,
+                            config="dock",
+                        )
+                        if pb.get("error"):
+                            ranking_warnings.append(
+                                f"PoseBusters gate failed closed (pb_valid=False) for `{item.get('ligand_id', 'pose')}`: {pb['error']}"
+                            )
+                    except Exception as exc:
+                        pb = {
+                            "pb_valid": False,
+                            "pb_pass_count": 0,
+                            "pb_total_checks": 0,
+                            "pb_pass_ratio": 0.0,
+                            "pb_failed_checks": [f"posebusters_exception:{type(exc).__name__}"],
+                            "pb_not_evaluated_checks": ["all_checks_exception"],
+                            "checks": {},
+                            "engine": "posebusters",
+                        }
+                        ranking_warnings.append(
+                            f"PoseBusters gate failed closed (pb_valid=False) for `{item.get('ligand_id', 'pose')}`: "
+                            f"{type(exc).__name__}: {exc}"
+                        )
+                    iface = compute_interface_metrics(sdf_p, eval_rec)
+                    item.update(
+                        {
+                            "pb_valid": pb["pb_valid"],
+                            "pb_pass_count": pb["pb_pass_count"],
+                            "pb_total_checks": pb["pb_total_checks"],
+                            "pb_pass_ratio": pb["pb_pass_ratio"],
+                            "pb_failed_checks": pb["pb_failed_checks"],
+                            "pb_not_evaluated_checks": pb.get("pb_not_evaluated_checks", []),
+                            "interface_hbonds": iface["interface_hbonds"],
+                            "min_protein_dist_a": iface["min_protein_dist_a"],
+                            "contact_atoms_4a": iface["contact_atoms_4a"],
+                            "buried_dsasa_a2": iface["buried_dsasa_a2"],
+                            "sasa_method": iface["sasa_method"],
+                            "metal_chelation_count": iface.get("metal_chelation_count", 0),
+                            "min_metal_dist_a": iface.get("min_metal_dist_a"),
+                            "metal_clash_detected": iface.get("metal_clash_detected", False),
+                            "metal_contacts": iface.get("metal_contacts", []),
+                            "metal_clashes": iface.get("metal_clashes", []),
+                            "evaluated_in_cofold_frame": used_own_cofold_frame,
+                            "cofold_frame_extraction_failed": False,
+                        }
+                    )
+                    if ref_ligand_sdf is not None:
+                        if used_own_cofold_frame and ai_cif:
+                            ref_rmsd, _, _ = _compute_cross_engine_rmsd_with_receptor_alignment(
+                                classic_sdf=ref_ligand_sdf,
+                                ai_sdf=sdf_p,
+                                receptor_path=rec_safe,
+                                ai_complex_cif=ai_cif,
+                            )
+                            item["ref_rmsd_a"] = ref_rmsd
+                        else:
+                            item["ref_rmsd_a"] = compute_symmetric_heavy_atom_rmsd(sdf_p, ref_ligand_sdf)
+            else:
+                item.setdefault("pb_valid", False)
+                item.setdefault("pb_pass_ratio", 0.0)
+                item.setdefault("pb_failed_checks", ["missing_pose_sdf"])
+                item.setdefault("pb_not_evaluated_checks", [])
+                item.setdefault("interface_hbonds", 0)
+                item.setdefault("buried_dsasa_a2", 0.0)
+                item.setdefault("metal_chelation_count", 0)
+                item.setdefault("min_metal_dist_a", None)
+                item.setdefault("metal_clash_detected", False)
+                item.setdefault("metal_contacts", [])
+                item.setdefault("metal_clashes", [])
+
+            # Quarantine any non-finite (NaN/Inf) numeric metrics so they NEVER poison ranks, Pareto, or JSON!
+            quarantined: list[str] = []
+            for num_col in (
+                "vina_kcal_mol",
+                "vinardo_kcal_mol",
+                "boltz2_affinity_pred",
+                "boltz2_affinity_prob",
+                "chai1_aggregate_score",
+                "gnina_cnn_score",
+                "pb_pass_ratio",
+                "interface_hbonds",
+                "buried_dsasa_a2",
+                "ref_rmsd_a",
+            ):
+                raw_v = item.get(num_col)
+                if raw_v is not None:
+                    try:
+                        fv = float(raw_v)
+                        if not math.isfinite(fv):
+                            item[num_col] = None
+                            quarantined.append(num_col)
+                    except (TypeError, ValueError):
+                        item[num_col] = None
+                        quarantined.append(num_col)
+            if quarantined:
+                item["non_finite_metrics_quarantined"] = quarantined
+            enriched.append(item)
+
+    # Cross-engine Dual-Paradigm Consensus check: deterministically select best classic & best AI pose per parent_id!
     by_parent: dict[str, list[dict[str, Any]]] = {}
     for row in enriched:
         by_parent.setdefault(str(row["parent_id"]), []).append(row)
+
+    def _best_classic_key(r: dict[str, Any]) -> tuple[Any, ...]:
+        aff = r.get("vina_kcal_mol") if r.get("vina_kcal_mol") is not None else r.get("vinardo_kcal_mol")
+        return (
+            0 if (r.get("pb_valid") and not r.get("metal_clash_detected")) else 1,
+            float(aff) if aff is not None else 999.0,
+            int(r.get("pose_rank") or 999),
+            str(r.get("ligand_id") or ""),
+        )
+
+    def _best_ai_key(r: dict[str, Any]) -> tuple[Any, ...]:
+        b_aff = r.get("boltz2_affinity_pred")
+        c_agg = r.get("chai1_aggregate_score")
+        score_sort = float(b_aff) if b_aff is not None else (-float(c_agg) if c_agg is not None else 999.0)
+        return (
+            0 if (r.get("pb_valid") and not r.get("metal_clash_detected")) else 1,
+            score_sort,
+            int(r.get("pose_rank") or 999),
+            str(r.get("ligand_id") or ""),
+        )
+
     for _pid, grp in by_parent.items():
-        classic = [r for r in grp if r.get("engine") in ("vina", "unidock") and r.get("sdf_path")]
-        ai_rows = [r for r in grp if r.get("engine") in ("boltz2", "chai1") and r.get("sdf_path")]
+        classic = sorted(
+            [r for r in grp if r.get("engine") in ("vina", "unidock") and r.get("sdf_path")],
+            key=_best_classic_key,
+        )
+        ai_rows = sorted(
+            [r for r in grp if r.get("engine") in ("boltz2", "chai1") and r.get("sdf_path")],
+            key=_best_ai_key,
+        )
         if classic and ai_rows:
             cross_rmsd, aligned_ok, ca_rmsd = _compute_cross_engine_rmsd_with_receptor_alignment(
                 classic_sdf=classic[0]["sdf_path"],
@@ -720,6 +1024,7 @@ def validate_and_rank_poses(
                 r["cross_engine_aligned"] = aligned_ok
                 r["cross_engine_ca_rmsd_a"] = ca_rmsd
                 r["dual_paradigm_consensus"] = is_consensus
+                r["cross_engine_reference_pair"] = [classic[0]["ligand_id"], ai_rows[0]["ligand_id"]]
         else:
             for r in grp:
                 r.setdefault("cross_engine_rmsd_a", None)
@@ -727,7 +1032,7 @@ def validate_and_rank_poses(
                 r.setdefault("cross_engine_ca_rmsd_a", None)
                 r.setdefault("dual_paradigm_consensus", False)
 
-    # Scale-separated ordinal percentile ranking with neutral median imputation (0.5) for missing metrics
+    # Scale-separated ordinal percentile ranking with conservative evidence-completeness shrinkage (zero free 0.5 imputation)
     # Uses tie-safe average ranks (`scipy.stats.rankdata`) so tied secondary metrics NEVER invert primary affinity!
     metric_specs: list[tuple[str, bool]] = [
         ("vina_kcal_mol", False),
@@ -766,17 +1071,142 @@ def validate_and_rank_poses(
             enriched[row_idx].setdefault("_z_components", {})[col] = round(float(z), 3)
 
     all_active_cols = [c for c, _ in active_metrics]
+    # Dynamic engine-family weight normalization: EVERY active primary engine family sums to EXACTLY 3.0
+    # regardless of how many columns that family reports (e.g. vina+vinardo -> 1.5+1.5=3.0; boltz2_pred only -> 3.0;
+    # boltz2_pred+prob -> 2.0+1.0=3.0; gnina -> 3.0; chai1 -> 3.0) so no engine family gets double-weighted!
+    _base_metric_weights: dict[str, float] = {
+        "vina_kcal_mol": 3.0,
+        "vinardo_kcal_mol": 3.0,
+        "boltz2_affinity_pred": 2.0,
+        "boltz2_affinity_prob": 1.0,
+        "chai1_aggregate_score": 3.0,
+        "gnina_cnn_score": 3.0,
+        "pb_pass_ratio": 1.0,
+        "interface_hbonds": 0.5,
+        "buried_dsasa_a2": 0.5,
+    }
+    _primary_engine_families: dict[str, str] = {
+        "vina_kcal_mol": "classic",
+        "vinardo_kcal_mol": "classic",
+        "boltz2_affinity_pred": "boltz2",
+        "boltz2_affinity_prob": "boltz2",
+        "chai1_aggregate_score": "chai1",
+        "gnina_cnn_score": "gnina",
+    }
+    _family_target_weight = 3.0
+    active_primary_families = {
+        _primary_engine_families[col] for col in all_active_cols if col in _primary_engine_families
+    }
+    active_cols_by_family: dict[str, set[str]] = {}
+    for col in all_active_cols:
+        fam = _primary_engine_families.get(col)
+        if fam is not None:
+            active_cols_by_family.setdefault(fam, set()).add(col)
+    active_shared_cols = {col for col in all_active_cols if col not in _primary_engine_families}
+
+    effective_weights: dict[str, float] = {}
+    for _fam, fam_cols in active_cols_by_family.items():
+        raw_fam_sum = sum(_base_metric_weights.get(c, 1.0) for c in fam_cols)
+        scale = (_family_target_weight / raw_fam_sum) if raw_fam_sum > 0.0 else 1.0
+        for c in fam_cols:
+            effective_weights[c] = _base_metric_weights.get(c, 1.0) * scale
+    for c in active_shared_cols:
+        effective_weights[c] = _base_metric_weights.get(c, 1.0)
+
+    total_active_weight = sum(effective_weights.get(col, 1.0) for col in all_active_cols)
+    shared_active_weight = sum(effective_weights.get(col, 1.0) for col in all_active_cols if col in active_shared_cols)
+    parent_obs_union: dict[str, set[str]] = {}
+    row_observed_cols: list[set[str]] = []
     for row in enriched:
         rc = row.pop("_rank_components", {})
         zc = row.pop("_z_components", {})
         row["rank_contributions"] = rc
         row["zscore_contributions"] = zc
-        # Impute neutral median rank (0.5) for active metrics missing on this row (fair cross-engine comparison!)
-        if all_active_cols:
-            imputed = [rc.get(col, 0.5) for col in all_active_cols]
-            row["consensus_rank_score"] = round(float(np.mean(imputed)), 4)
+        obs_set = set(rc.keys())
+        row_observed_cols.append(obs_set)
+        pid_key = str(row.get("parent_id") or row.get("ligand_id") or "")
+        parent_obs_union.setdefault(pid_key, set()).update(obs_set)
+
+    row_primary_families = [
+        {_primary_engine_families[c] for c in obs_set if c in _primary_engine_families}
+        for obs_set in row_observed_cols
+    ]
+    is_separate_row_multi_engine = (
+        len(active_primary_families) >= 2
+        and len(enriched) > 0
+        and all(len(fams) <= 1 for fams in row_primary_families)
+    )
+    ranking_mode = "separate_row_multi_engine" if is_separate_row_multi_engine else "unified_row"
+
+    genuine_missing_rows = 0
+    genuine_missing_axes_union: set[str] = set()
+    for row, obs_set, row_fams in zip(enriched, row_observed_cols, row_primary_families, strict=True):
+        rc = row["rank_contributions"]
+        pid_key = str(row.get("parent_id") or row.get("ligand_id") or "")
+        if all_active_cols and total_active_weight > 0.0:
+            obs_cols = [col for col in all_active_cols if col in rc]
+            obs_weights = [effective_weights.get(col, 1.0) for col in obs_cols]
+            obs_weight_sum = sum(obs_weights)
+            if obs_cols and obs_weight_sum > 0.0:
+                obs_score = float(np.average([rc[col] for col in obs_cols], weights=obs_weights))
+            else:
+                obs_score = 0.0
+
+            parent_obs = parent_obs_union.get(pid_key, obs_set)
+            parent_weight_sum = sum(effective_weights.get(col, 1.0) for col in all_active_cols if col in parent_obs)
+            parent_ev_frac = parent_weight_sum / total_active_weight
+
+            if is_separate_row_multi_engine:
+                # In clean separate-row multi-engine leaderboards, normalize evidence_fraction against this row's
+                # OWN engine family + shared structural metrics (`expected_weight`), NOT other engines' structural columns!
+                if len(row_fams) == 1:
+                    own_fam = next(iter(row_fams))
+                    expected_cols = active_shared_cols | active_cols_by_family.get(own_fam, set())
+                    expected_weight = sum(effective_weights.get(col, 1.0) for col in all_active_cols if col in expected_cols)
+                    missing_expected = [col for col in all_active_cols if col in expected_cols and col not in rc]
+                else:
+                    # Row has NO primary engine score at all (e.g. NaN-quarantined primary score)
+                    expected_weight = _family_target_weight + shared_active_weight
+                    missing_expected = [col for col in all_active_cols if col not in rc]
+                evidence_fraction = (obs_weight_sum / expected_weight) if expected_weight > 0.0 else 0.0
+                consensus_score = obs_score * evidence_fraction
+                row["observed_rank_score"] = round(obs_score, 4)
+                row["imputed_metric_count"] = len(missing_expected)
+                row["imputed_metrics"] = missing_expected
+                row["evidence_fraction"] = round(evidence_fraction, 4)
+                row["parent_evidence_fraction"] = round(parent_ev_frac, 4)
+                row["consensus_rank_score"] = round(consensus_score, 4)
+                if missing_expected:
+                    genuine_missing_rows += 1
+                    genuine_missing_axes_union.update(missing_expected)
+            else:
+                missing_cols = [col for col in all_active_cols if col not in rc]
+                evidence_fraction = obs_weight_sum / total_active_weight
+                consensus_score = obs_score * evidence_fraction
+                row["observed_rank_score"] = round(obs_score, 4)
+                row["imputed_metric_count"] = len(missing_cols)
+                row["imputed_metrics"] = missing_cols
+                row["evidence_fraction"] = round(evidence_fraction, 4)
+                row["parent_evidence_fraction"] = round(parent_ev_frac, 4)
+                row["consensus_rank_score"] = round(consensus_score, 4)
+                if missing_cols:
+                    genuine_missing_rows += 1
+                    genuine_missing_axes_union.update(missing_cols)
         else:
+            row["observed_rank_score"] = 0.0
+            row["imputed_metric_count"] = 0
+            row["imputed_metrics"] = []
+            row["evidence_fraction"] = 0.0
+            row["parent_evidence_fraction"] = 0.0
             row["consensus_rank_score"] = 0.0
+
+    if genuine_missing_rows > 0:
+        ranking_warnings.append(
+            f"{genuine_missing_rows} of {len(enriched)} pose(s) had missing/unobserved metric axis/axes "
+            f"({', '.join(sorted(genuine_missing_axes_union))}); consensus_rank_score was conservatively scaled by "
+            "`evidence_fraction` (observed_weight / expected_weight) rather than neutral 0.5 median imputation so "
+            "incomplete poses cannot leapfrog fully evidenced poses."
+        )
 
     # Pareto frontier: choose distinct orthogonal axes (primary affinity + buried ΔSASA + PoseBusters), or user override
     if pareto_axes_override:
@@ -795,13 +1225,20 @@ def validate_and_rank_poses(
 
     pareto_flags = _compute_pareto_flags(enriched, pareto_axes)
     for row, pf in zip(enriched, pareto_flags, strict=True):
-        row["is_pareto_front"] = bool(pf and row.get("pb_valid", False))
+        row["is_pareto_front"] = bool(pf and row.get("pb_valid", False) and not row.get("metal_clash_detected", False))
 
     def _sort_key(r: dict[str, Any]) -> tuple[Any, ...]:
-        pb_gate_bucket = 0 if (not hard_pb_gate or r.get("pb_valid")) else 1
+        phys_ok = bool(r.get("pb_valid")) and not bool(r.get("metal_clash_detected"))
+        pb_gate_bucket = 0 if (not hard_pb_gate or phys_ok) else 1
         has_primary_score = 0 if any(r.get(k) is not None for k in ("vina_kcal_mol", "vinardo_kcal_mol", "boltz2_affinity_pred", "chai1_aggregate_score")) else 1
-        vina_tie = r["vina_kcal_mol"] if r.get("vina_kcal_mol") is not None else 999.0
-        return (pb_gate_bucket, has_primary_score, -float(r.get("consensus_rank_score", 0.0)), float(vina_tie))
+        classic_aff = r["vina_kcal_mol"] if r.get("vina_kcal_mol") is not None else (r["vinardo_kcal_mol"] if r.get("vinardo_kcal_mol") is not None else 999.0)
+        return (
+            pb_gate_bucket,
+            has_primary_score,
+            -float(r.get("consensus_rank_score", 0.0)),
+            -float(r.get("evidence_fraction", 0.0)),
+            float(classic_aff),
+        )
 
     enriched.sort(key=_sort_key)
     for idx, row in enumerate(enriched, start=1):
@@ -814,15 +1251,20 @@ def validate_and_rank_poses(
         "pb_pass_count": pb_pass_n,
         "pb_fail_count": len(enriched) - pb_pass_n,
         "hard_pb_gate": hard_pb_gate,
+        "ranking_mode": ranking_mode,
         "active_scale_axes": [{"metric": c, "higher_is_better": h} for c, h in active_metrics],
+        "metric_weights": {c: round(effective_weights.get(c, 1.0), 4) for c in all_active_cols},
         "pareto_axes": [c for c, _ in pareto_axes],
         "sasa_method": "rdFreeSASA_ShrakeRupley (1.4 A probe, free minus complex)",
         "scale_disclosure": (
             "Metrics are strictly kept in native physical/AI units and NEVER blended into synthetic kcal/mol: "
             "Vina/Vinardo in kcal/mol (more negative = stronger), Boltz-2 affinity_pred as log10(IC50 uM) proxy, "
-            "buried_dsasa_a2 via Shrake-Rupley rdFreeSASA (A^2), PoseBusters as binary physical gate. "
-            "Cross-engine consensus uses median-imputed (0.5) ordinal rank averaging + Pareto frontier."
+            "buried_dsasa_a2 via Shrake-Rupley rdFreeSASA (A^2), PoseBusters & metal-clash checks as binary physical gates. "
+            "Cross-engine consensus uses engine-balanced observed-weight ordinal rank averaging conservatively shrunk by "
+            "`evidence_fraction` (primary engine total=3.0, pb_pass_ratio=1.0, auxiliary interface descriptors=0.5; "
+            "zero free 0.5 median credit for missing evidence) + Pareto frontier."
         ),
+        "warnings": ranking_warnings,
         "openmm_relaxation": check_openmm_relaxation_available(),
         "ranked_poses": enriched,
     }

@@ -135,6 +135,10 @@ def _box_from_coords(
 ) -> tuple[np.ndarray, np.ndarray, list[str]]:
     if len(pts) == 0:
         raise ValueError("Cannot compute docking box from empty coordinate set.")
+    if not np.all(np.isfinite(pts)):
+        raise ValueError("Coordinate set contains non-finite NaN/Inf values.")
+    if not np.isfinite(padding_a) or padding_a < 0 or not np.isfinite(min_size_a) or min_size_a <= 0:
+        raise ValueError("padding_a must be finite >= 0 and min_size_a must be finite > 0.")
     lo = pts.min(axis=0)
     hi = pts.max(axis=0)
     center = (lo + hi) / 2.0
@@ -339,6 +343,7 @@ def _run_p2rank_cli(
     prot_meta: list[dict[str, Any]],
     *,
     top_k: int,
+    padding_a: float,
     min_size_a: float,
 ) -> list[dict[str, Any]] | None:
     """Invoke genuine `prank predict -f receptor.pdb -o out` (`shell=False`) and parse `_predictions.csv`."""
@@ -363,7 +368,8 @@ def _run_p2rank_cli(
                     prob = float(norm.get("probability") or norm.get("score") or 0.0)
                 except Exception:
                     continue
-                size = np.array([max(20.0, min_size_a)] * 3, dtype=float)
+                box_dim = max(float(min_size_a), 16.0 + 2.0 * float(padding_a))
+                size = np.array([box_dim] * 3, dtype=float)
                 res_list = _collect_pocket_residues(prot_coords, prot_meta, c, size)
                 pockets.append(
                     PocketBox(
@@ -416,7 +422,9 @@ def detect_pockets_blind(
 
     # Prefer real P2Rank or fpocket when installed!
     if p2rank_bin is not None:
-        pr_pockets = _run_p2rank_cli(p2rank_bin, st, prot_coords, prot_meta, top_k=top_k, min_size_a=min_size_a)
+        pr_pockets = _run_p2rank_cli(
+            p2rank_bin, st, prot_coords, prot_meta, top_k=top_k, padding_a=padding_a, min_size_a=min_size_a
+        )
         if pr_pockets:
             external_tools["p2rank"]["invoked"] = True
             return {

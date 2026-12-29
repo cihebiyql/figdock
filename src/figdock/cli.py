@@ -15,12 +15,15 @@ from rich.table import Table
 
 from figdock._version import __version__
 from figdock.engine import FigDockEngine
+from figdock.jobs.compute_backend import verify_and_collect_remote_bundle
+from figdock.science.assay_calibration import calibrate_dry_wet_sar
 from figdock.science.figmol_handoff import export_figmol_triage_bundle
 from figdock.science.ligand_prep import prepare_ligands
 from figdock.science.openfe_bridge import export_openfe_project
 from figdock.science.pocket_box import box_from_reference_ligand, box_from_residues, detect_pockets_blind
 from figdock.science.receptor_prep import prepare_receptor
 from figdock.science.validation_rank import validate_and_rank_poses
+from figdock.security import validate_safe_path
 from figdock.server.app import create_app
 
 app = typer.Typer(
@@ -113,15 +116,33 @@ def cmd_prep_ligands(
     out_dir: Path = typer.Option(Path("./figdock_ligands"), "--out", "-o"),
     ph: float = typer.Option(7.4, "--ph"),
     ph_window: float = typer.Option(0.5, "--ph-window"),
+    num_conformers: int = typer.Option(1, "--num-conformers", help="Number of diverse RMS-pruned ETKDGv3 conformers (1-16)."),
+    high_flex: bool = typer.Option(False, "--high-flex", help="Auto-expand multi-conformer sampling for flexible/macrocyclic ligands."),
+    exclude_pains: bool = typer.Option(False, "--exclude-pains", help="Move PAINS-flagged variants into filtered_out_variants[] (zero silent drop)."),
+    exclude_brenk: bool = typer.Option(False, "--exclude-brenk", help="Move Brenk-flagged variants into filtered_out_variants[] (zero silent drop)."),
+    exclude_warheads: bool = typer.Option(False, "--exclude-warheads", help="Move covalent-warhead variants into filtered_out_variants[]."),
     seed: int = typer.Option(2026, "--seed"),
 ) -> None:
     """Desalt, protonate via Dimorphite-DL, embed 3D ETKDGv3/MMFF94s & compile Meeko PDBQT."""
-    res = prepare_ligands(output_dir=out_dir, input_path=input_file, ph=ph, ph_window=ph_window, seed=seed)
+    res = prepare_ligands(
+        output_dir=out_dir,
+        input_path=input_file,
+        ph=ph,
+        ph_window=ph_window,
+        num_conformers=num_conformers,
+        high_flex_mode=high_flex,
+        exclude_pains=exclude_pains,
+        exclude_brenk=exclude_brenk,
+        exclude_covalent_warheads=exclude_warheads,
+        seed=seed,
+    )
     typer.echo(
         json.dumps(
             {
                 "prepared_variants": res["prepared_variants_count"],
+                "filtered_out": res.get("filtered_out_count", 0),
                 "rejected": res["rejected_count"],
+                "medchem_alert_summary": res.get("medchem_alert_summary"),
                 "combined_sdf": res["combined_sdf"],
                 "pdbqt_dir": res["pdbqt_dir"],
             },
@@ -160,7 +181,9 @@ def cmd_dock(
     mode: Literal["auto", "local", "remote_bundle"] = typer.Option("auto", "--mode"),
     scoring: Literal["vina", "vinardo"] = typer.Option("vina", "--scoring"),
     exhaustiveness: int = typer.Option(8, "--exhaustiveness"),
+    num_starts: int = typer.Option(1, "--num-starts", help="Deterministic multi-start Vina seeds (1-8)."),
     seed: int = typer.Option(2026, "--seed"),
+    gpu_profile: Literal["cpu", "rtx3080", "rtx4090", "a100", "auto"] = typer.Option("rtx4090", "--gpu-profile"),
 ) -> None:
     """Run end-to-end prep -> pocket -> docking/co-folding -> PoseBusters gate."""
     eng = FigDockEngine(work_dir=out_dir)
@@ -174,7 +197,9 @@ def cmd_dock(
             backend_mode=mode,
             scoring=scoring,
             exhaustiveness=exhaustiveness,
+            num_starts=num_starts,
             seed=seed,
+            gpu_profile=gpu_profile,
             run_sync=True,
         )
         typer.echo(json.dumps(job, indent=2, ensure_ascii=False))
@@ -219,15 +244,28 @@ def cmd_openfe_export(
     ligands_sdf: list[Path] = typer.Argument(..., help="2+ ligand SDF files for RBFE network planning."),
     receptor: Path | None = typer.Option(None, "--receptor", "-r"),
     out_dir: Path = typer.Option(Path("./figdock_openfe"), "--out", "-o"),
-    topology: Literal["mst", "star", "lomap"] = typer.Option("mst", "--topology"),
+    topology: Literal["mst", "star", "mst_cycle_closure"] = typer.Option("mst", "--topology"),
+    partition_by_charge: bool = typer.Option(False, "--partition-by-charge", help="Auto-split mixed formal charges into iso-charge RBFE sub-networks."),
+    allow_solvent_only: bool = typer.Option(False, "--allow-solvent-only", help="Explicitly allow solvent-only hydration network without receptor."),
 ) -> None:
-    """Export an OpenFE RBFE perturbation network with automatic net-charge red-light alerts."""
-    res = export_openfe_project(output_dir=out_dir, receptor_path=receptor, ligand_sdf_paths=list(ligands_sdf), topology=topology)
+    """Export an OpenFE RBFE perturbation network with cycle-closure audit & net-charge partitioning."""
+    res = export_openfe_project(
+        output_dir=out_dir,
+        receptor_path=receptor,
+        ligand_sdf_paths=list(ligands_sdf),
+        topology=topology,
+        partition_by_charge=partition_by_charge,
+        allow_solvent_only=allow_solvent_only,
+    )
     typer.echo(
         json.dumps(
             {
                 "project_dir": res["project_dir"],
+                "network_mode": res["network_mode"],
+                "planner_algorithm": res["planner_algorithm"],
                 "active_mapper": res["active_mapper"],
+                "cycle_closure_audit": res["cycle_closure_audit"],
+                "iso_charge_summary": res["iso_charge_summary"],
                 "has_red_light_alerts": res["has_red_light_alerts"],
                 "red_alerts": res["red_alerts"],
                 "svg_path": res["svg_path"],
@@ -237,6 +275,98 @@ def cmd_openfe_export(
             ensure_ascii=False,
         )
     )
+
+
+@app.command("calibrate-sar")
+def cmd_calibrate_sar(
+    assay_file: Path = typer.Argument(..., help="Read-only AssayLink overlay JSON, assaylink_summary.csv, or generic Kd/Ki/IC50 CSV."),
+    scores_json: Path | None = typer.Option(None, "--scores", "-s", help="Optional FigDock figdock_scores.json or ranked_poses JSON."),
+    out_dir: Path = typer.Option(Path("./figdock_sar_calibration"), "--out", "-o"),
+    modality: Literal["auto", "kd", "ki", "xc50"] = typer.Option("auto", "--modality"),
+    score_metric: Literal["vina_kcal_mol", "vinardo_kcal_mol", "boltz2_affinity_pred"] = typer.Option("vina_kcal_mol", "--score-metric"),
+    active_threshold_nm: float | None = typer.Option(None, "--active-nm", help="Generic activity threshold (nM) fallback for ROC-AUC & EF@10%/20%."),
+    active_kd_nm: float | None = typer.Option(None, "--active-kd-nm", help="Explicit Kd activity threshold (nM)."),
+    active_ki_nm: float | None = typer.Option(None, "--active-ki-nm", help="Explicit Ki activity threshold (nM)."),
+    active_xc50_nm: float | None = typer.Option(None, "--active-xc50-nm", help="Explicit XC50 (IC50/EC50) activity threshold (nM)."),
+    respect_qc_gates: bool = typer.Option(True, "--respect-qc-gates/--no-respect-qc-gates"),
+    allow_embedded_fallback: bool = typer.Option(False, "--allow-embedded-fallback"),
+) -> None:
+    """Calibrate FigDock docking scores against read-only AssayLink wet-lab Kd/Ki/IC50 data & export SVG."""
+    poses: list[dict[str, Any]] | None = None
+    if scores_json is not None:
+        safe_sc = validate_safe_path(scores_json, must_exist=True, allowed_suffixes={".json"})
+        raw = json.loads(safe_sc.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            poses = raw.get("ranked_poses") or raw.get("poses")
+            if poses is None and isinstance(raw.get("complexes"), list):
+                # Support figdock_scores.json by reading sibling metrics_json sidecars when needed
+                loaded_cpx: list[dict[str, Any]] = []
+                for c in raw["complexes"]:
+                    if isinstance(c, dict) and c.get(score_metric) is not None:
+                        loaded_cpx.append(c)
+                    elif isinstance(c, dict) and c.get("metrics_json"):
+                        mp = validate_safe_path(
+                            safe_sc.parent / str(c["metrics_json"]),
+                            must_exist=True,
+                            allowed_suffixes={".json"},
+                            base_dir=safe_sc.parent,
+                        )
+                        loaded_cpx.append(json.loads(mp.read_text(encoding="utf-8")))
+                poses = loaded_cpx or None
+        elif isinstance(raw, list):
+            poses = raw
+    res = calibrate_dry_wet_sar(
+        ranked_poses=poses,
+        assay_path=assay_file,
+        modality=modality,
+        score_metric=score_metric,
+        active_threshold_nm=active_threshold_nm,
+        active_kd_nm=active_kd_nm,
+        active_ki_nm=active_ki_nm,
+        active_xc50_nm=active_xc50_nm,
+        respect_qc_gates=respect_qc_gates,
+        allow_embedded_fallback=allow_embedded_fallback,
+        output_dir=out_dir,
+    )
+    typer.echo(json.dumps({k: v for k, v in res.items() if k != "calibration_svg"}, indent=2, ensure_ascii=False))
+
+
+@app.command("collect-bundle")
+def cmd_collect_bundle(
+    bundle_dir: Path = typer.Argument(..., help="Returned remote_bundle directory to verify SHA-256 checksums & inspect outputs."),
+    require_seal: bool = typer.Option(
+        False,
+        "--require-seal/--no-require-seal",
+        help="Require SHA-256 integrity checksum file `outputs/outputs.sha256` and exit 1 on missing/tampered/unsealed files.",
+    ),
+    ingest: bool = typer.Option(
+        False,
+        "--ingest",
+        help="Parse verified poses into an isolated staging directory without mutating `outputs/` (implies --require-seal unless --allow-unsealed).",
+    ),
+    allow_unsealed: bool = typer.Option(
+        False,
+        "--allow-unsealed",
+        help="Explicitly allow `--ingest` without `outputs/outputs.sha256` checksum verification.",
+    ),
+) -> None:
+    """Verify SHA-256 checksum integrity of a returned HPC/Slurm remote_bundle before pose ingestion."""
+    eff_require_seal = bool(require_seal or (ingest and not allow_unsealed))
+    try:
+        safe_b = validate_safe_path(bundle_dir, must_exist=True, allow_dir=True)
+        res = verify_and_collect_remote_bundle(safe_b, require_output_seal=eff_require_seal)
+        if ingest and res["ok"]:
+            eng = FigDockEngine()
+            try:
+                res = eng.ingest_remote_bundle(safe_b, require_output_seal=eff_require_seal, merge_into_session=False)
+            finally:
+                eng.close()
+    except Exception as exc:
+        typer.echo(json.dumps({"ok": False, "error": str(exc)}, indent=2, ensure_ascii=False))
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(res, indent=2, ensure_ascii=False))
+    if not res["ok"]:
+        raise typer.Exit(code=1)
 
 
 @app.command("handoff-figmol")

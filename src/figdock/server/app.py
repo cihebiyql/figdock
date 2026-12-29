@@ -9,7 +9,10 @@ Hardened security & concurrency standard (consistent with FigMOL Studio & SeqClo
 
 from __future__ import annotations
 
+import hashlib
 import html
+import math
+import re
 import secrets
 import threading
 from collections import OrderedDict
@@ -19,9 +22,9 @@ from typing import Any, Literal
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from figdock._version import __version__
 from figdock.engine import BENCHMARK_CATALOG, FigDockEngine
@@ -30,9 +33,18 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_JSON_BODY_BYTES = 25 * 1024 * 1024
 STATIC_UI_DIR = Path(__file__).resolve().parent.parent / "static_ui"
 
+_ABS_PATH_RE = re.compile(r"(?:[A-Za-z]:[\\/][^\s\"'<>|]+|(?<![:/])/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+)")
+
+
+def _sanitize_error_detail(exc: Exception) -> str:
+    """Strip local absolute filesystem paths from error messages returned to browser clients."""
+    msg = str(exc).strip() or exc.__class__.__name__
+    cleaned = _ABS_PATH_RE.sub(lambda m: Path(m.group(0)).name, msg)
+    return cleaned[:500]
+
 
 class _SessionEnginePool:
-    """Thread-safe LRU session pool isolating receptor/ligand/docking state across concurrent tabs."""
+    """Thread-safe LRU session pool using collision-free SHA-256 keys and active-job eviction protection."""
 
     def __init__(self, default_engine: FigDockEngine | None = None, max_sessions: int = 24) -> None:
         self._lock = threading.RLock()
@@ -41,17 +53,40 @@ class _SessionEnginePool:
         if default_engine is not None:
             self._pool["default"] = default_engine
 
+    @staticmethod
+    def _session_key(session_id: str | None) -> str:
+        raw = (session_id or "").strip()
+        if not raw:
+            return "default"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
     def get(self, session_id: str | None) -> FigDockEngine:
-        key = (session_id or "default").strip()[:64] or "default"
+        key = self._session_key(session_id)
         with self._lock:
             if key in self._pool:
                 self._pool.move_to_end(key)
                 return self._pool[key]
             eng = FigDockEngine()
             self._pool[key] = eng
-            while len(self._pool) > self._max_sessions:
-                _, evicted = self._pool.popitem(last=False)
-                evicted.close()
+            # Never evict a session that still has queued/running background jobs!
+            if len(self._pool) > self._max_sessions:
+                for cand_key in list(self._pool.keys()):
+                    if cand_key == key:
+                        continue
+                    cand_eng = self._pool[cand_key]
+                    if not cand_eng.job_store.has_active_jobs():
+                        self._pool.pop(cand_key)
+                        cand_eng.close()
+                        if len(self._pool) <= self._max_sessions:
+                            break
+            hard_cap = self._max_sessions * 3
+            if len(self._pool) > hard_cap:
+                self._pool.pop(key, None)
+                eng.close()
+                raise HTTPException(
+                    status_code=503,
+                    detail="Session pool capacity reached while all existing sessions have active jobs; retry later.",
+                )
             return eng
 
 
@@ -79,6 +114,12 @@ class LigandPrepRequest(BaseModel):
     enumerate_stereoisomers: bool = True
     max_stereoisomers: int = Field(default=8, ge=1, le=32)
     flexible_macrocycles: bool = True
+    min_flexible_ring_size: int = Field(default=7, ge=7, le=18)
+    num_conformers: int = Field(default=1, ge=1, le=16)
+    high_flex_mode: bool = False
+    exclude_pains: bool = False
+    exclude_brenk: bool = False
+    exclude_covalent_warheads: bool = False
     seed: int = 2026
 
 
@@ -91,6 +132,24 @@ class PocketRequest(BaseModel):
     min_size_a: float = Field(default=18.0, ge=8.0, le=40.0)
     top_k: int = Field(default=5, ge=1, le=12)
 
+    @field_validator("center")
+    @classmethod
+    def _validate_center(cls, v: list[float] | None) -> list[float] | None:
+        if v is None:
+            return None
+        if len(v) != 3 or not all(math.isfinite(x) for x in v):
+            raise ValueError("`center` must contain exactly 3 finite floats.")
+        return v
+
+    @field_validator("size")
+    @classmethod
+    def _validate_size(cls, v: list[float] | None) -> list[float] | None:
+        if v is None:
+            return None
+        if len(v) != 3 or not all(math.isfinite(x) and 0.0 < x <= 80.0 for x in v):
+            raise ValueError("`size` must contain exactly 3 finite floats strictly in (0, 80] A.")
+        return v
+
 
 class DockSubmitRequest(BaseModel):
     engine: Literal["auto", "vina", "unidock", "boltz2", "chai1", "gnina_ext_cli"] = "vina"
@@ -98,8 +157,10 @@ class DockSubmitRequest(BaseModel):
     scoring: Literal["vina", "vinardo"] = "vina"
     exhaustiveness: int = Field(default=8, ge=1, le=64)
     num_modes: int = Field(default=9, ge=1, le=20)
+    num_starts: int = Field(default=1, ge=1, le=8)
     seed: int = 2026
     slurm_partition: str = "gpu"
+    gpu_profile: Literal["cpu", "rtx3080", "rtx4090", "a100", "auto"] = "rtx4090"
     run_sync: bool = False
 
 
@@ -109,10 +170,31 @@ class ValidateRequest(BaseModel):
 
 
 class OpenFERequest(BaseModel):
-    topology: Literal["mst", "star", "lomap"] = "mst"
+    topology: Literal["mst", "star", "mst_cycle_closure"] = "mst"
     hub_ligand_id: str | None = None
     ligands: list[dict[str, str]] | None = Field(default=None, max_length=200)
     slurm_partition: str = "gpu"
+    allow_solvent_only: bool = False
+    partition_by_charge: bool = False
+
+
+class SarCalibrationRequest(BaseModel):
+    assay_text: str | None = Field(default=None, max_length=5_000_000)
+    assay_payload: dict[str, Any] | None = None
+    modality: Literal["auto", "kd", "ki", "xc50"] = "auto"
+    score_metric: Literal["vina_kcal_mol", "vinardo_kcal_mol", "boltz2_affinity_pred"] = "vina_kcal_mol"
+    active_threshold_nm: float | None = Field(default=None, gt=0.0, le=1e9)
+    active_kd_nm: float | None = Field(default=None, gt=0.0, le=1e9)
+    active_ki_nm: float | None = Field(default=None, gt=0.0, le=1e9)
+    active_xc50_nm: float | None = Field(default=None, gt=0.0, le=1e9)
+    respect_qc_gates: bool = True
+    allow_embedded_fallback: bool = False
+
+
+class CollectBundleRequest(BaseModel):
+    bundle_dir: str = Field(..., min_length=1, max_length=1024)
+    require_output_seal: bool = True
+    merge_into_session: bool = True
 
 
 class HandoffRequest(BaseModel):
@@ -149,14 +231,31 @@ def create_app(engine: FigDockEngine | None = None, session_token: str | None = 
                 return JSONResponse(status_code=403, content={"detail": "Invalid or missing local session token."})
             cl = request.headers.get("content-length")
             limit = MAX_UPLOAD_BYTES if path == "/api/prep/receptor-upload" else MAX_JSON_BODY_BYTES
-            if cl and cl.isdigit() and int(cl) > limit:
-                return JSONResponse(status_code=413, content={"detail": "Request body exceeds local size limit."})
-            # Also cap chunked / no-Content-Length bodies on JSON POSTs
-            if request.method == "POST" and path != "/api/prep/receptor-upload" and not cl:
-                body = await request.body()
-                if len(body) > limit:
+            if cl is not None:
+                if not cl.strip().isdigit():
+                    return JSONResponse(status_code=400, content={"detail": "Malformed Content-Length header."})
+                if int(cl.strip()) > limit:
                     return JSONResponse(status_code=413, content={"detail": "Request body exceeds local size limit."})
-        return await call_next(request)
+            elif request.method == "POST":
+                # Stream chunks with hard byte counter BEFORE Starlette parses multipart/JSON (closes chunked DoS!)
+                seen_bytes = 0
+                buffered = bytearray()
+                async for chunk in request.stream():
+                    seen_bytes += len(chunk)
+                    if seen_bytes > limit:
+                        return JSONResponse(status_code=413, content={"detail": "Streamed request body exceeds local size limit."})
+                    buffered.extend(chunk)
+                request._body = bytes(buffered)
+
+        response = await call_next(request)
+        response.headers.setdefault("Cache-Control", "no-store")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'",
+        )
+        return response
 
     def _verify(x_figdock_token: str | None) -> None:
         if not _token_matches(x_figdock_token or ""):
@@ -207,9 +306,9 @@ def create_app(engine: FigDockEngine | None = None, session_token: str | None = 
                 enforce_jail=True,
             )
         except PermissionError as exc:
-            raise HTTPException(status_code=403, detail=str(exc)) from exc
+            raise HTTPException(status_code=403, detail=_sanitize_error_detail(exc)) from exc
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_sanitize_error_detail(exc)) from exc
 
     @app.post("/api/prep/receptor-upload")
     async def prep_receptor_upload(
@@ -233,7 +332,7 @@ def create_app(engine: FigDockEngine | None = None, session_token: str | None = 
                 keep_cofactors=keep_cofactors,
             )
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_sanitize_error_detail(exc)) from exc
 
     @app.post("/api/prep/ligands")
     def prep_ligands_api(
@@ -254,11 +353,17 @@ def create_app(engine: FigDockEngine | None = None, session_token: str | None = 
                 enumerate_stereoisomers=req.enumerate_stereoisomers,
                 max_stereoisomers=req.max_stereoisomers,
                 flexible_macrocycles=req.flexible_macrocycles,
+                min_flexible_ring_size=req.min_flexible_ring_size,
+                num_conformers=req.num_conformers,
+                high_flex_mode=req.high_flex_mode,
+                exclude_pains=req.exclude_pains,
+                exclude_brenk=req.exclude_brenk,
+                exclude_covalent_warheads=req.exclude_covalent_warheads,
                 seed=req.seed,
                 enforce_jail=True,
             )
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_sanitize_error_detail(exc)) from exc
 
     @app.post("/api/pocket/define")
     def define_pocket_api(
@@ -278,7 +383,7 @@ def create_app(engine: FigDockEngine | None = None, session_token: str | None = 
                 top_k=req.top_k,
             )
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_sanitize_error_detail(exc)) from exc
 
     @app.get("/api/preview/coords")
     def preview_coords_api(
@@ -302,12 +407,14 @@ def create_app(engine: FigDockEngine | None = None, session_token: str | None = 
                 scoring=req.scoring,
                 exhaustiveness=req.exhaustiveness,
                 num_modes=req.num_modes,
+                num_starts=req.num_starts,
                 seed=req.seed,
                 slurm_partition=req.slurm_partition,
+                gpu_profile=req.gpu_profile,
                 run_sync=req.run_sync,
             )
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_sanitize_error_detail(exc)) from exc
 
     @app.get("/api/jobs")
     def list_jobs_api(
@@ -355,7 +462,7 @@ def create_app(engine: FigDockEngine | None = None, session_token: str | None = 
                 max_poses_to_bust=req.max_poses_to_bust,
             )
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_sanitize_error_detail(exc)) from exc
 
     @app.post("/api/openfe/export")
     def openfe_export_api(
@@ -370,10 +477,55 @@ def create_app(engine: FigDockEngine | None = None, session_token: str | None = 
                 hub_ligand_id=req.hub_ligand_id,
                 ligands=req.ligands,
                 slurm_partition=req.slurm_partition,
+                allow_solvent_only=req.allow_solvent_only,
+                partition_by_charge=req.partition_by_charge,
                 enforce_jail=True,
             )
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_sanitize_error_detail(exc)) from exc
+
+    @app.post("/api/sar/calibrate")
+    def sar_calibrate_api(
+        req: SarCalibrationRequest,
+        x_figdock_token: str | None = Header(default=None),
+        x_figdock_session: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify(x_figdock_token)
+        try:
+            return pool.get(x_figdock_session).run_sar_calibration(
+                assay_text=req.assay_text,
+                assay_payload=req.assay_payload,
+                modality=req.modality,
+                score_metric=req.score_metric,
+                active_threshold_nm=req.active_threshold_nm,
+                active_kd_nm=req.active_kd_nm,
+                active_ki_nm=req.active_ki_nm,
+                active_xc50_nm=req.active_xc50_nm,
+                respect_qc_gates=req.respect_qc_gates,
+                allow_embedded_fallback=req.allow_embedded_fallback,
+                enforce_jail=True,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=_sanitize_error_detail(exc)) from exc
+
+    @app.post("/api/bundles/collect")
+    def collect_bundle_api(
+        req: CollectBundleRequest,
+        x_figdock_token: str | None = Header(default=None),
+        x_figdock_session: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify(x_figdock_token)
+        try:
+            return pool.get(x_figdock_session).ingest_remote_bundle(
+                bundle_dir=req.bundle_dir,
+                require_output_seal=req.require_output_seal,
+                merge_into_session=req.merge_into_session,
+                enforce_jail=True,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=_sanitize_error_detail(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=_sanitize_error_detail(exc)) from exc
 
     @app.post("/api/handoff/figmol")
     def handoff_figmol_api(
@@ -389,13 +541,35 @@ def create_app(engine: FigDockEngine | None = None, session_token: str | None = 
                 enforce_jail=True,
             )
         except PermissionError as exc:
-            raise HTTPException(status_code=403, detail=str(exc)) from exc
+            raise HTTPException(status_code=403, detail=_sanitize_error_detail(exc)) from exc
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=_sanitize_error_detail(exc)) from exc
 
     assets_dir = STATIC_UI_DIR / "assets"
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    def _serve_static_seo_file(filename: str, media_type: str) -> Response:
+        target = STATIC_UI_DIR / filename
+        if not target.is_file():
+            return PlainTextResponse(
+                f"FigDock static asset `{filename}` is unavailable until the frontend is built.",
+                status_code=404,
+                media_type="text/plain; charset=utf-8",
+            )
+        return Response(content=target.read_bytes(), media_type=media_type)
+
+    @app.get("/robots.txt")
+    def robots_txt() -> Response:
+        return _serve_static_seo_file("robots.txt", "text/plain; charset=utf-8")
+
+    @app.get("/sitemap.xml")
+    def sitemap_xml() -> Response:
+        return _serve_static_seo_file("sitemap.xml", "application/xml; charset=utf-8")
+
+    @app.get("/llms.txt")
+    def llms_txt() -> Response:
+        return _serve_static_seo_file("llms.txt", "text/plain; charset=utf-8")
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:

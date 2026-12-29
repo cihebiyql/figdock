@@ -123,6 +123,7 @@ class Chai1Engine(BaseDockingEngine):
         protein_sequences: list[dict[str, str]] | None = None,
         ligands: list[dict[str, str]] | None = None,
         slurm_partition: str = "gpu",
+        gpu_profile: str = "rtx4090",
     ) -> dict[str, Any]:
         prep = self.prepare_inputs(
             output_dir=Path(output_dir) / "_fasta_staging",
@@ -136,7 +137,7 @@ class Chai1Engine(BaseDockingEngine):
             f"chai-lab fold {shlex.quote(rel_staged)} {shlex.quote('outputs/' + j['ligand_id'])}"
             for (_, rel_staged), j in zip(planned, prep["fasta_jobs"], strict=True)
         ]
-        backend = ComputeBackend(mode="remote_bundle", slurm_partition=slurm_partition, gpus=1)
+        backend = ComputeBackend(mode="remote_bundle", slurm_partition=slurm_partition, gpus=1, gpu_profile=gpu_profile)  # type: ignore[arg-type]
         bundle = backend.build_remote_bundle(
             out_dir=Path(output_dir),
             engine_name="chai1",
@@ -150,6 +151,10 @@ class Chai1Engine(BaseDockingEngine):
 
     def parse_outputs(self, output_dir: Path, **kwargs: Any) -> list[PoseResult]:
         safe_dir = validate_safe_path(output_dir, must_exist=True, allow_dir=True)
+        extract_dir_arg = kwargs.get("extract_dir")
+        extract_dir = validate_safe_path(extract_dir_arg, allow_dir=True) if extract_dir_arg else None
+        if extract_dir is not None:
+            extract_dir.mkdir(parents=True, exist_ok=True)
         poses: list[PoseResult] = []
         for cif_path in sorted(safe_dir.rglob("pred.model_idx_*.cif")):
             stem = cif_path.stem
@@ -174,7 +179,7 @@ class Chai1Engine(BaseDockingEngine):
                     if "iptm" in npz:
                         iptm = float(np.asarray(npz["iptm"]).flat[0])
 
-            sdf_out = parent / f"{stem}_ligand.sdf"
+            sdf_out = (extract_dir / f"{lid}_{stem}_ligand.sdf") if extract_dir is not None else (parent / f"{stem}_ligand.sdf")
             extracted = _extract_ligand_sdf_from_cif(cif_path, sdf_out)
             poses.append(
                 PoseResult(

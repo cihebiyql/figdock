@@ -201,6 +201,235 @@ def test_posebusters_catches_clashing_pose_and_hard_gate_demotes_it(tmp_path: Pa
     assert mdata["pb_valid"] is None
     assert mdata["pb_status"] == "NOT_EVALUATED"
     assert "NOT_EVALUATED" in (out_b / "figdock_leaderboard.csv").read_text(encoding="utf-8")
+    assert "not run" in (out_b / "methods.txt").read_text(encoding="utf-8").lower()
+
+    # Codex P1-1 regression: unprotonated ligand WITHOUT explicit Hs MUST NOT count angle-unverified H-bonds!
+    from figdock.science.validation_rank import compute_interface_metrics
+
+    no_h_mol = Chem.RemoveHs(good_mol)
+    no_h_path = tmp_path / "no_h_pose.sdf"
+    w3 = Chem.SDWriter(str(no_h_path))
+    w3.write(no_h_mol)
+    w3.close()
+    iface_no_h = compute_interface_metrics(no_h_path, rec["outputs"]["receptor_clean_pdb"])
+    assert iface_no_h["hbond_mode"] == "explicit_h_angle_120deg"
+
+
+@pytest.mark.parametrize(
+    "pdb_id,lig_resname,smiles,expect_metal_or_cofactor",
+    [
+        # 1AZM: Human Carbonic Anhydrase II + catalytic Zn2+ + Acetazolamide
+        ("1AZM", "AZM", "CC(=O)Nc1nnc(S(N)(=O)=O)s1", "ZN"),
+        # 1A4G: Influenza Neuraminidase + catalytic Ca2+ + polar Zanamivir
+        ("1A4G", "ZMR", "CC(=O)N[C@@H]1[C@@H](NC(=N)N)C=C(C(=O)O)O[C@H]1[C@H](O)[C@H](O)CO", "CA"),
+        # 1HVR: HIV-1 Protease homodimer + true 46-HA cyclic urea inhibitor XK2
+        ("1HVR", "XK2", "O=C1N(Cc2ccc3ccccc3c2)[C@H](Cc2ccccc2)[C@H](O)[C@@H](O)[C@@H](Cc2ccccc2)N1Cc1ccc2ccccc2c1", None),
+        # 1A3N: Deoxyhemoglobin tetramer + 4x Heme/Fe cofactor preservation + probe docking
+        ("1A3N", "HEM", "CCCc1ccccc1O", "HEM"),
+    ],
+)
+def test_multi_system_extended_vina_and_metal_protection_suite(
+    tmp_path: Path,
+    pdb_id: str,
+    lig_resname: str,
+    smiles: str,
+    expect_metal_or_cofactor: str | None,
+) -> None:
+    """Extended 6-system benchmark suite (combined with 3HTB & 1M17 above): verifies prep, metal protection, Vina docking, FreeSASA & PoseBusters."""
+    vina = VinaEngine()
+    if not vina.check_available().available:
+        pytest.skip("AutoDock Vina not installed locally")
+
+    rec = prepare_receptor(
+        receptor_input=BENCHMARKS / f"{pdb_id}.cif",
+        output_dir=tmp_path / f"{pdb_id}_rec",
+        ph=7.4,
+        keep_metals=True,
+        keep_cofactors=True,
+    )
+    if expect_metal_or_cofactor == "HEM":
+        assert len(rec["kept"]["cofactors"]) == 4
+        assert len(rec["metal_coordinated_locks"]) >= 4  # Proximal His87/92 on all 4 chains!
+        # Center docking box around Chain A Heme pocket
+        from figdock.science.pocket_box import box_from_residues
+
+        box = box_from_residues(rec["outputs"]["receptor_clean_cif"], "A:87,A:58,A:43", padding_a=5.0)
+        ref_path = None
+    else:
+        if expect_metal_or_cofactor is not None:
+            assert any(m["resname"] == expect_metal_or_cofactor for m in rec["kept"]["metals"])
+        native_lig = next(x for x in rec["extracted_ligands"] if x["resname"] == lig_resname)
+        ref_path = native_lig["sdf_path"] or native_lig["pdb_path"]
+        box = box_from_reference_ligand(rec["outputs"]["receptor_clean_cif"], ref_path, padding_a=4.0, min_size_a=18.0)
+
+    lig_prep = prepare_ligands(
+        output_dir=tmp_path / f"{pdb_id}_lig",
+        ligands=[{"id": lig_resname, "smiles": smiles}],
+        ph=7.4,
+        enumerate_protonation=True,
+        enumerate_tautomers=False,
+        enumerate_stereoisomers=False,
+        seed=42,
+    )
+    lig_inputs = [
+        {"ligand_id": v["variant_id"], "parent_id": v["parent_id"], "pdbqt_path": v["pdbqt_path"]}
+        for v in lig_prep["variants"][:1]
+        if v["pdbqt_path"]
+    ]
+    assert lig_inputs
+
+    dock_res = vina.run_local(
+        receptor_pdbqt=rec["outputs"]["receptor_rigid_pdbqt"],
+        ligand_pdbqts=lig_inputs,
+        box_center=box.center,
+        box_size=box.size,
+        output_dir=tmp_path / f"{pdb_id}_dock",
+        scoring="vina",
+        exhaustiveness=8,
+        num_modes=5,
+        seed=42,
+    )
+    assert dock_res["pose_count"] >= 1
+    ranked = validate_and_rank_poses(
+        poses=dock_res["poses"][:3],
+        receptor_path=rec["outputs"]["receptor_clean_pdb"],
+        ref_ligand_sdf=ref_path,
+        hard_pb_gate=True,
+    )
+    assert ranked["pose_count"] >= 1
+    assert ranked["ranked_poses"][0]["vina_kcal_mol"] < 0.0
+    assert ranked["ranked_poses"][0]["buried_dsasa_a2"] > 10.0
+
+
+def test_live_1hvr_high_flex_multi_conformer_rmsd_and_1azm_zn_chelation(tmp_path: Path) -> None:
+    """Round 2 benchmark breakthroughs (zero crystal leakage, pure SMILES):
+    1. 1HVR (HIV-1 Protease homodimer + 46-HA cyclic urea XK2): high-flex multi-conformer ring-flex <= 2.0 A & PoseBusters PASS.
+    2. 1AZM (Carbonic Anhydrase II + Zn2+ + AZM): self-docking <= 2.0 A, PoseBusters PASS & detected Zn2+ chelation contact!
+    3. Multi-start Vina (`num_starts=2`) cleanly merges and ranks distinct seed runs on 3HTB.
+    """
+    vina = VinaEngine()
+    if not vina.check_available().available:
+        pytest.skip("AutoDock Vina not installed locally")
+
+    # 1. 1HVR XK2 (true 46-HA SMILES, high-flex multi-conformer ETKDGv3 + Meeko ring flexibility)
+    xk2_true_smi = "O=C1N(Cc2ccc3ccccc3c2)[C@H](Cc2ccccc2)[C@H](O)[C@@H](O)[C@@H](Cc2ccccc2)N1Cc1ccc2ccccc2c1"
+    rec_hvr = prepare_receptor(receptor_input=BENCHMARKS / "1HVR.cif", output_dir=tmp_path / "hvr_rec", ph=7.4)
+    nat_xk2 = next(x for x in rec_hvr["extracted_ligands"] if x["resname"] == "XK2")
+    ref_xk2 = nat_xk2["sdf_path"] or nat_xk2["pdb_path"]
+    box_hvr = box_from_reference_ligand(rec_hvr["outputs"]["receptor_clean_cif"], ref_xk2, padding_a=4.0, min_size_a=20.0)
+
+    lig_hvr = prepare_ligands(
+        output_dir=tmp_path / "hvr_lig",
+        ligands=[{"id": "XK2", "smiles": xk2_true_smi}],
+        ph=7.4,
+        enumerate_protonation=False,
+        enumerate_tautomers=False,
+        enumerate_stereoisomers=False,
+        flexible_macrocycles=True,
+        min_flexible_ring_size=7,
+        high_flex_mode=True,
+        num_conformers=2,
+        seed=42,
+    )
+    assert lig_hvr["prepared_variants_count"] >= 2
+    dock_hvr = vina.run_local(
+        receptor_pdbqt=rec_hvr["outputs"]["receptor_rigid_pdbqt"],
+        ligand_pdbqts=[
+            {"ligand_id": v["variant_id"], "parent_id": v["parent_id"], "pdbqt_path": v["pdbqt_path"]}
+            for v in lig_hvr["variants"]
+            if v["pdbqt_path"]
+        ],
+        box_center=box_hvr.center,
+        box_size=box_hvr.size,
+        output_dir=tmp_path / "hvr_dock",
+        scoring="vina",
+        exhaustiveness=8,
+        num_modes=5,
+        seed=42,
+    )
+    top_hvr = sorted(dock_hvr["poses"], key=lambda p: float(p["vina_kcal_mol"]))[:4]
+    rank_hvr = validate_and_rank_poses(
+        poses=top_hvr,
+        receptor_path=rec_hvr["outputs"]["receptor_clean_pdb"],
+        ref_ligand_sdf=ref_xk2,
+        hard_pb_gate=True,
+    )
+    best_hvr_rmsd = min(r["ref_rmsd_a"] for r in rank_hvr["ranked_poses"][:3] if r.get("ref_rmsd_a") is not None)
+    assert best_hvr_rmsd <= 2.0, f"1HVR XK2 high-flex Top-3 RMSD = {best_hvr_rmsd:.3f} A (> 2.0 A)"
+    assert any(r["pb_valid"] for r in rank_hvr["ranked_poses"][:3])
+
+    # 2. 1AZM Zn2+ metalloenzyme chelation check
+    rec_azm = prepare_receptor(receptor_input=BENCHMARKS / "1AZM.cif", output_dir=tmp_path / "azm_rec", ph=7.4, keep_metals=True)
+    nat_azm = next(x for x in rec_azm["extracted_ligands"] if x["resname"] == "AZM")
+    ref_azm = nat_azm["sdf_path"] or nat_azm["pdb_path"]
+    box_azm = box_from_reference_ligand(rec_azm["outputs"]["receptor_clean_cif"], ref_azm, padding_a=4.0, min_size_a=18.0)
+    lig_azm = prepare_ligands(
+        output_dir=tmp_path / "azm_lig",
+        ligands=[{"id": "AZM", "smiles": "CC(=O)Nc1nnc(S(N)(=O)=O)s1"}],
+        ph=7.4,
+        enumerate_protonation=True,
+        enumerate_tautomers=False,
+        enumerate_stereoisomers=False,
+        seed=42,
+    )
+    dock_azm = vina.run_local(
+        receptor_pdbqt=rec_azm["outputs"]["receptor_rigid_pdbqt"],
+        ligand_pdbqts=[{"ligand_id": v["variant_id"], "parent_id": v["parent_id"], "pdbqt_path": v["pdbqt_path"]} for v in lig_azm["variants"][:1]],
+        box_center=box_azm.center,
+        box_size=box_azm.size,
+        output_dir=tmp_path / "azm_dock",
+        scoring="vina",
+        exhaustiveness=8,
+        num_modes=5,
+        seed=42,
+    )
+    rank_azm = validate_and_rank_poses(
+        poses=dock_azm["poses"][:3],
+        receptor_path=rec_azm["outputs"]["receptor_clean_pdb"],
+        ref_ligand_sdf=ref_azm,
+        hard_pb_gate=True,
+    )
+    assert min(r["ref_rmsd_a"] for r in rank_azm["ranked_poses"] if r.get("ref_rmsd_a") is not None) <= 2.0
+    assert any(r["metal_chelation_count"] >= 1 and not r["metal_clash_detected"] for r in rank_azm["ranked_poses"])
+
+    # 3. Multi-start Vina (`num_starts=2`) cleanly merges seeds on 3HTB
+    rec_3htb = prepare_receptor(receptor_input=BENCHMARKS / "3HTB.cif", output_dir=tmp_path / "ms_rec", ph=7.4)
+    nat_jz4 = next(x for x in rec_3htb["extracted_ligands"] if x["resname"] == "JZ4")
+    box_jz4 = box_from_reference_ligand(rec_3htb["outputs"]["receptor_clean_cif"], nat_jz4["sdf_path"], padding_a=4.0, min_size_a=18.0)
+    lig_jz4 = prepare_ligands(output_dir=tmp_path / "ms_lig", ligands=[{"id": "JZ4", "smiles": PROPYLPHENOL_JZ4_SMILES}], enumerate_tautomers=False, enumerate_stereoisomers=False)
+    ms_dock = vina.run_local(
+        receptor_pdbqt=rec_3htb["outputs"]["receptor_rigid_pdbqt"],
+        ligand_pdbqts=[{"ligand_id": lig_jz4["variants"][0]["variant_id"], "parent_id": "JZ4", "pdbqt_path": lig_jz4["variants"][0]["pdbqt_path"]}],
+        box_center=box_jz4.center,
+        box_size=box_jz4.size,
+        output_dir=tmp_path / "ms_dock",
+        exhaustiveness=4,
+        num_modes=3,
+        num_starts=2,
+        seed=42,
+    )
+    assert ms_dock["num_starts"] == 2
+    assert ms_dock["pose_count"] >= 3
+    seeds_seen = {p["extra_metrics"]["vina_seed"] for p in ms_dock["poses"]}
+    assert len(seeds_seen) == 2
+
+    # 4. Balanced dual-paradigm weights (Vina total 3.0 == Boltz-2 2.0+1.0=3.0) + NaN metric quarantine!
+    p_sdf = ms_dock["poses"][0]["sdf_path"]
+    bal = validate_and_rank_poses(
+        poses=[
+            {"ligand_id": "V1", "parent_id": "V1", "engine": "vina", "pose_rank": 1, "sdf_path": p_sdf, "vina_kcal_mol": -9.0},
+            {"ligand_id": "V2", "parent_id": "V2", "engine": "vina", "pose_rank": 1, "sdf_path": p_sdf, "vina_kcal_mol": -6.0},
+            {"ligand_id": "B1", "parent_id": "B1", "engine": "boltz2", "pose_rank": 1, "sdf_path": p_sdf, "boltz2_affinity_pred": -2.0, "boltz2_affinity_prob": 0.95},
+            {"ligand_id": "B2", "parent_id": "B2", "engine": "boltz2", "pose_rank": 1, "sdf_path": p_sdf, "boltz2_affinity_pred": 1.0, "boltz2_affinity_prob": 0.10},
+            {"ligand_id": "NAN_POSE", "parent_id": "NAN_POSE", "engine": "vina", "pose_rank": 1, "sdf_path": p_sdf, "vina_kcal_mol": float("nan")},
+        ],
+        receptor_path=rec_3htb["outputs"]["receptor_clean_pdb"],
+        hard_pb_gate=True,
+    )
+    by_lid = {r["ligand_id"]: r for r in bal["ranked_poses"]}
+    assert by_lid["V1"]["consensus_rank_score"] == pytest.approx(by_lid["B1"]["consensus_rank_score"], abs=1e-4)
+    assert by_lid["NAN_POSE"]["vina_kcal_mol"] is None
+    assert "vina_kcal_mol" in by_lid["NAN_POSE"].get("non_finite_metrics_quarantined", [])
 
 
 def test_ordinal_rank_tie_handling_preserves_strong_binder_first(tmp_path: Path) -> None:

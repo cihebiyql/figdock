@@ -3,7 +3,6 @@ message: "If you use FigDock for molecular docking, virtual screening, pose vali
 title: "FigDock: Open-Source Local-First AI-Native Molecular Docking, Virtual Screening & CADD Affinity Funnel Workbench"
 type: software
 version: "0.1.0"
-date-released: "2026-12-25"
 license: MIT
 repository-code: "https://github.com/cihebiyql/figdock"
 authors:

@@ -29,8 +29,13 @@ jobs:
         run: mypy src/figdock packaging
       - name: Full-stack Python & Source License/IP Compliance Gate
         run: python packaging/collect_third_party_notices.py --policy-only --skip-npm
-      - name: Run full scientific, security & compliance test suite
-        run: pytest tests -v
+      - name: Run full scientific, security & compliance test suite (0 deprecation warnings)
+        run: pytest tests -v -W error::DeprecationWarning
+      - name: Build sdist & wheel + strict twine check + archive/static compliance gate (Ubuntu & Windows)
+        run: |
+          python -m build --sdist --wheel
+          twine check --strict dist/*
+          python packaging/collect_third_party_notices.py --policy-only --skip-npm
 
   frontend-and-full-gate:
     runs-on: ubuntu-latest
@@ -62,7 +67,23 @@ jobs:
           python -m build --sdist --wheel
           twine check --strict dist/*
           python packaging/collect_third_party_notices.py --check
-      - name: Clean-venv wheel install smoke test (verifies static UI, 14-tool MCP, zero undeclared deps & bundled benchmarks)
+      - name: Audit optional extras (ai, physics, openfe) PyPI license metadata against license_ci_policy.json
+        run: |
+          python -c "
+          import importlib.util, json, urllib.request
+          from pathlib import Path
+          spec = importlib.util.spec_from_file_location('gate', Path('packaging/collect_third_party_notices.py'))
+          gate = importlib.util.module_from_spec(spec); spec.loader.exec_module(gate)
+          pol = gate.load_policy(Path('packaging/license_ci_policy.json'))
+          for pkg in ['boltz', 'chai-lab', 'openmm', 'mdanalysis', 'openfe', 'gufe', 'kartograf']:
+              req = urllib.request.Request(f'https://pypi.org/pypi/{pkg}/json', headers={'User-Agent': 'figdock-ci/0.2'})
+              info = json.loads(urllib.request.urlopen(req, timeout=15).read())['info']
+              lic = info.get('license_expression') or info.get('license') or ' OR '.join(c for c in (info.get('classifiers') or []) if c.startswith('License ::'))
+              tier, norm = gate.evaluate_spdx_expression(str(lic)[:120], pol)
+              print(f'OPTIONAL-AUDIT {pkg}=={info.get(\"version\")}: tier={tier} lic={norm[:80]}')
+              assert tier in ('green', 'yellow'), f'Optional extra {pkg} failed policy: {tier} ({norm})'
+          "
+      - name: Clean-venv wheel install smoke test (verifies static UI, 16-tool MCP, zero undeclared deps & bundled benchmarks)
         run: |
           python -m venv /tmp/figdock_smoke
           /tmp/figdock_smoke/bin/pip install --upgrade pip
@@ -70,4 +91,4 @@ jobs:
           /tmp/figdock_smoke/bin/figdock version
           /tmp/figdock_smoke/bin/figdock engines --json > /dev/null
           test -x /tmp/figdock_smoke/bin/figdock-mcp
-          /tmp/figdock_smoke/bin/python -c "from pathlib import Path; import figdock; from figdock.engine import FigDockEngine; import figdock.mcp_server.server as srv; assert (Path(figdock.__file__).parent / 'static_ui' / 'index.html').is_file(); assert len(srv.mcp._tool_manager.list_tools()) == 14; e = FigDockEngine(); assert e.resolve_benchmark_path('3HTB').exists(); e.close()"
+          /tmp/figdock_smoke/bin/python -c "from pathlib import Path; import figdock; from figdock.engine import FigDockEngine; import figdock.mcp_server.server as srv; assert (Path(figdock.__file__).parent / 'static_ui' / 'index.html').is_file(); assert len(srv.mcp._tool_manager.list_tools()) == 16; e = FigDockEngine(); assert e.resolve_benchmark_path('3HTB').exists(); e.close()"

@@ -31,3 +31,6 @@ Thumbs.db
 *.dll
 *.so
 *.dylib
+
+# Local overnight audit artifacts (never committed)
+.local/

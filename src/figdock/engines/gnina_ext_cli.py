@@ -115,7 +115,10 @@ class GninaExternalCliEngine(BaseDockingEngine):
             num_modes=num_modes,
             seed=seed,
         )
-        out_sdf = Path(prep["output_dir"]) / f"{Path(prep['ligand_sdf']).stem}_gnina_out.sdf"
+        out_dir = Path(prep["output_dir"])
+        for old_sdf in out_dir.glob("*_gnina_out.sdf"):
+            old_sdf.unlink(missing_ok=True)
+        out_sdf = out_dir / f"{Path(prep['ligand_sdf']).stem}_gnina_out.sdf"
         argv = [
             status.executable_path,
             "-r", prep["receptor_path"],
@@ -156,6 +159,7 @@ class GninaExternalCliEngine(BaseDockingEngine):
         num_modes: int = 9,
         seed: int = 2026,
         slurm_partition: str = "gpu",
+        gpu_profile: str = "rtx4090",
     ) -> dict[str, Any]:
         prep = self.prepare_inputs(
             receptor_path=receptor_path,
@@ -179,7 +183,7 @@ class GninaExternalCliEngine(BaseDockingEngine):
             f"--exhaustiveness {prep['exhaustiveness']} --num_modes {prep['num_modes']} --seed {prep['seed']} "
             f"-o {shlex.quote(f'outputs/{out_name}_gnina_out.sdf')}"
         )
-        backend = ComputeBackend(mode="remote_bundle", slurm_partition=slurm_partition, gpus=1)
+        backend = ComputeBackend(mode="remote_bundle", slurm_partition=slurm_partition, gpus=1, gpu_profile=gpu_profile)  # type: ignore[arg-type]
         return backend.build_remote_bundle(
             out_dir=Path(output_dir),
             engine_name="gnina_ext_cli",
@@ -191,8 +195,9 @@ class GninaExternalCliEngine(BaseDockingEngine):
     def parse_outputs(self, output_dir: Path, **kwargs: Any) -> list[PoseResult]:
         safe_dir = validate_safe_path(output_dir, must_exist=True, allow_dir=True)
         poses: list[PoseResult] = []
-        parsed_dir = safe_dir / "parsed_poses"
-        parsed_dir.mkdir(exist_ok=True)
+        extract_dir_arg = kwargs.get("extract_dir")
+        parsed_dir = validate_safe_path(extract_dir_arg, allow_dir=True) if extract_dir_arg else (safe_dir / "parsed_poses")
+        parsed_dir.mkdir(parents=True, exist_ok=True)
         for sdf_path in sorted(safe_dir.glob("*_gnina_out.sdf")):
             lid = sanitize_identifier(sdf_path.name.removesuffix("_gnina_out.sdf"), fallback=sdf_path.stem)
             mols = safe_read_sdf(sdf_path, remove_hs=False, sanitize=True)

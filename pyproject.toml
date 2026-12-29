@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "figdock"
 version = "0.1.0"
-description = "Open-source local-first AI-native molecular docking, virtual screening & CADD affinity funnel workbench with 14-tool MCP server (MIT, zero GPL)"
+description = "Open-source local-first AI-native molecular docking, virtual screening & CADD affinity funnel workbench with 16-tool MCP server (MIT, zero GPL)"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
@@ -118,6 +118,7 @@ include = [
     "tests/**",
     "benchmarks/**",
     "web/src/**",
+    "web/public/**",
     "web/index.html",
     "web/package.json",
     "web/package-lock.json",

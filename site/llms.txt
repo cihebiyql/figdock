@@ -1,0 +1,57 @@
+# FigDock
+
+> Open-source (`MIT`, zero GPL), local-first AI-native molecular docking, virtual screening & five-stage CADD affinity funnel workbench with real PoseBusters v0.6.5 physical gating, scale-separated consensus ranking, read-only AssayLink dry-wet SAR calibration, SHA-256 sealed remote HPC bundle ingestion, OpenFE RBFE perturbation network planning, FigMOL Studio triage handoff, a local React/FastAPI Studio, a 14-command Typer CLI, and a 16-tool Model Context Protocol (MCP) server.
+
+- Static Showcase Site (GitHub Pages): https://cihebiyql.github.io/figdock/ (interactive static viewer of verified local runs; full docking, co-folding, PoseBusters, OpenFE & MCP computation runs locally on `127.0.0.1`, with no cloud backend)
+- Repository: https://github.com/cihebiyql/figdock
+- Companion Open-Source Suite: FigMOL (https://cihebiyql.github.io/figmol/), SeqClone (https://cihebiyql.github.io/seqclone/), FigDock (https://cihebiyql.github.io/figdock/), AssayLink (https://cihebiyql.github.io/assaylink/)
+- License: MIT (zero GPL runtime dependencies or bundled binaries)
+- Package version: `0.1.0` (PyPI package `figdock` is not yet published — HTTP 404; install from source)
+- Privacy & Offline Boundary: Local-first on `127.0.0.1` (`--offline` / `FIGDOCK_OFFLINE=1` air-gap mode and `FIGDOCK_ALLOWED_ROOTS` workspace jail supported). Local `.cif`/`.pdb`/`.sdf`/SMILES workflows never transmit data externally; outbound HTTP requests occur only to `files.rcsb.org` when a user explicitly supplies a 4-character RCSB PDB ID and are fully blocked under `--offline`.
+
+## Five-Stage CADD Affinity Funnel
+1. **Receptor & Ligand Prep**: `gemmi` (MPL-2.0) altloc/buffer cleaning with explicit catalytic metal (`ZN/MG/CA/FE/MN/CU/NI/CO`) & cofactor (`HEM/FAD/NAD/ATP/GTP/...`) protection, metalloenzyme coordination geometry QC & metal-coordinated His protonation locks, mmCIF `_chem_comp_bond` native ligand extraction, `PDB2PQR>=3.0.0` + `PROPKA` / `Hydride` pH protonation, honest per-residue overrides (`HID/HIE/HIP/CYM/LYN`), `RDKit MolStandardize` + PAINS/Brenk/covalent-warhead tagging & non-destructive quarantine + `Dimorphite-DL v2.1.0` (Apache-2.0) + high-flex/macrocycle multi-conformer `ETKDGv3`/`MMFF94s` + `Meeko>=0.9.0` (LGPL-2.1) PDBQT compilation.
+2. **Pocket & Search Box**: reference-ligand AABB, `(chain, auth_seq, icode)` residue selection, manual coordinates, external `fpocket`/`P2Rank` (MIT), or 3D `Gemmi + SciPy` buried-cavity alpha-voxel fallback + interactive 3D box preview.
+3. **Multi-Engine Docking & Co-Folding + SQLite Job Ledger**: AutoDock Vina v1.2.7 (`Apache-2.0`, multi-start deterministic seeds + Vina/Vinardo scoring), Uni-Dock (`Apache-2.0`), Boltz-2 (`MIT`), Chai-1 (`Apache-2.0`, `remote_bundle` export & output parsing), and optional user-installed external GNINA CLI (`FIGDOCK_GNINA_BIN`, `shell=False`, never bundled). Honest availability checks & self-contained SSH/Slurm `remote_bundle` export with explicit GPU profiles (`cpu`, `rtx3080`, `rtx4090`, `a100`).
+4. **Physical Gating, Consensus Ranking & Dry-Wet SAR Calibration**: `PoseBusters v0.6.5` hard gate, real Shrake–Rupley `rdFreeSASA` buried ΔSASA, donor–acceptor H-bonds (`D–H···A ≥ 120°`), metal chelation & clash checks, symmetry-aware heavy-atom RMSD, Kabsch receptor Cα alignment for Dual-Paradigm Consensus (`<= 2.0 Å`), SHA-256 sealed remote bundle verification & ingestion (`outputs/outputs.sha256`), Pareto frontier & scale-separated ordinal consensus ranking, plus read-only AssayLink wet-lab `Kd`/`Ki`/`IC50`/`EC50` dry-wet SAR calibration (Spearman ρ, Pearson r, RMSE, ROC-AUC, EF@10%/20% & SVG).
+5. **OpenFE RBFE Bridge & FigMOL Studio Handoff**: MST / Star / MST+Cycle-Closure perturbation graphs (`Kartograf` or honest `rdkit_2d_mcs_fallback`), thermodynamic cycle-closure audit, optional iso-charge sub-network partitioning (`--partition-by-charge`), RED alerts on net-charge changes (`Δcharge != 0`) and macrocycle perturbations, `run_openfe_planned.py` cluster bundle, `openfe gather --report dg` import, and standard `figdock_triage_bundle` export (`figdock.triage_sidecar.v1`) for `figmol triage <dir>`.
+
+## Built-in CC0 Benchmark Suite (6 RCSB PDB Complexes)
+- `1M17` — Human EGFR Tyrosine Kinase Domain + `AQ4` (Erlotinib)
+- `3HTB` — T4 Lysozyme L99A Engineered Cavity + `JZ4` (2-propylphenol)
+- `1AZM` — Human Carbonic Anhydrase II + `AZM` (Acetazolamide) + Catalytic `ZN2+`
+- `1A4G` — Influenza Neuraminidase + `ZMR` (Zanamivir) + Catalytic `CA2+`
+- `1HVR` — HIV-1 Protease Homodimer + `XK2` (cyclic urea inhibitor)
+- `1A3N` — Human Deoxyhemoglobin Tetramer + 4× `HEM` (`FE` cofactor protection)
+
+## 14 CLI Commands (`figdock`)
+- `figdock version`
+- `figdock engines [--json]`
+- `figdock open [--port 8767] [--offline] [--no-browser] [--work-dir DIR]`
+- `figdock prep-receptor <RECEPTOR_OR_PDB_ID> [-o DIR] [--ph 7.4] [--keep-metals/--drop-metals] [--keep-cofactors/--drop-cofactors] [--keep-bridge-waters] [--protonation auto|pdb2pqr|hydride|reduce]`
+- `figdock prep-ligands <INPUT_FILE> [-o DIR] [--ph 7.4] [--ph-window 0.5] [--num-conformers 1] [--high-flex] [--exclude-pains] [--exclude-brenk] [--exclude-warheads] [--seed 2026]`
+- `figdock pocket <RECEPTOR> [--ref-ligand FILE | --residues A:766,A:769 | --blind] [--padding 4.0]`
+- `figdock dock -r <RECEPTOR> -l <LIGANDS> [-o DIR] [-e auto|vina|unidock|boltz2|chai1|gnina_ext_cli] [--mode auto|local|remote_bundle] [--scoring vina|vinardo] [--exhaustiveness 8] [--num-starts 1] [--seed 2026] [--gpu-profile cpu|rtx3080|rtx4090|a100|auto]`
+- `figdock validate -r <RECEPTOR> -p <POSE_SDF> [--ref REF_SDF]`
+- `figdock consensus -r <RECEPTOR> <POSE_SDFS...> [--ref REF_SDF] [--hard-pb-gate/--no-hard-pb-gate]`
+- `figdock openfe-export <LIGAND_SDFS...> [-r RECEPTOR] [-o DIR] [--topology mst|star|mst_cycle_closure] [--partition-by-charge] [--allow-solvent-only]`
+- `figdock calibrate-sar <ASSAY_FILE> [-s SCORES_JSON] [-o DIR] [--modality auto|kd|ki|xc50] [--score-metric vina_kcal_mol|vinardo_kcal_mol|boltz2_affinity_pred] [--active-nm FLOAT] [--active-kd-nm FLOAT] [--active-ki-nm FLOAT] [--active-xc50-nm FLOAT] [--respect-qc-gates/--no-respect-qc-gates] [--allow-embedded-fallback]`
+- `figdock collect-bundle <BUNDLE_DIR> [--require-seal/--no-require-seal] [--ingest] [--allow-unsealed]`
+- `figdock handoff-figmol -r <RECEPTOR> <POSE_SDFS...> [-o DIR] [--skip-validate]`
+- `figdock mcp-install <claude|cursor|codex>`
+
+## 16 MCP Tools (`figdock-mcp`)
+`check_engines`, `prepare_receptor`, `prepare_ligands`, `define_pocket_box`, `detect_pockets`, `submit_docking_job`, `get_job_status`, `list_jobs`, `cancel_job`, `validate_poses`, `rank_consensus`, `export_openfe_network`, `calibrate_sar`, `collect_remote_bundle`, `export_figmol_bundle`, `export_report`.
+
+## Local HTTP Studio Routes (`127.0.0.1`)
+- Public / Static: `GET /`, `GET /api/health`, `GET /robots.txt`, `GET /sitemap.xml`, `GET /llms.txt`, `/assets/*`
+- Token-Protected API (`X-FigDock-Token` + `X-FigDock-Session`): `GET /api/engines`, `GET /api/benchmark/{benchmark_id}`, `POST /api/prep/receptor`, `POST /api/prep/receptor-upload`, `POST /api/prep/ligands`, `POST /api/pocket/define`, `GET /api/preview/coords`, `POST /api/jobs/dock`, `GET /api/jobs`, `GET /api/jobs/{job_id}`, `POST /api/jobs/{job_id}/cancel`, `POST /api/validate/rank`, `POST /api/openfe/export`, `POST /api/sar/calibrate`, `POST /api/bundles/collect`, `POST /api/handoff/figmol`.
+
+## Key Documentation
+- [Static Interactive Showcase](https://cihebiyql.github.io/figdock/)
+- [README.md](https://github.com/cihebiyql/figdock/blob/main/README.md)
+- [Benchmark Attribution](https://github.com/cihebiyql/figdock/blob/main/benchmarks/ATTRIBUTION.md)
+- [Security Policy](https://github.com/cihebiyql/figdock/blob/main/SECURITY.md)
+- [Third-Party Notices](https://github.com/cihebiyql/figdock/blob/main/THIRD_PARTY_NOTICES.md)
+- [Changelog](https://github.com/cihebiyql/figdock/blob/main/CHANGELOG.md)
+- [Contributing](https://github.com/cihebiyql/figdock/blob/main/CONTRIBUTING.md)

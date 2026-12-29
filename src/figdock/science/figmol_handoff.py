@@ -144,6 +144,7 @@ def render_sar_scatter_svg(ranked_poses: list[dict[str, Any]], title: str = "Fig
         f'<text x="20" y="{mt + ph / 2:.1f}" text-anchor="middle" font-size="12" font-weight="600" fill="#1E293B" transform="rotate(-90 20 {mt + ph / 2:.1f})">{escape(y_label)}</text>'
     )
 
+    pareto_label_idx = 0
     for r in pts:
         px = sx(float(r[x_field]))
         py = sy(float(r[y_field]))
@@ -155,7 +156,10 @@ def render_sar_scatter_svg(ranked_poses: list[dict[str, Any]], title: str = "Fig
             lines.append(f'<path d="M {px-5:.1f} {py-5:.1f} L {px+5:.1f} {py+5:.1f} M {px+5:.1f} {py-5:.1f} L {px-5:.1f} {py+5:.1f}" stroke="{c_fail}" stroke-width="2"/>')
         elif r.get("is_pareto_front"):
             lines.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="6.5" fill="{c_pareto}" stroke="#FFFFFF" stroke-width="1.5"/>')
-            lines.append(f'<text x="{px+9:.1f}" y="{py+3:.1f}" font-size="10" font-weight="600" fill="#1E293B">{escape(lid)}</text>')
+            # Stagger adjacent Pareto labels vertically so nearby hits stay readable
+            dy_off = -10.0 if (pareto_label_idx % 2 == 0) else 16.0
+            pareto_label_idx += 1
+            lines.append(f'<text x="{px+9:.1f}" y="{py+dy_off:.1f}" font-size="9.5" font-weight="600" fill="#1E293B">{escape(lid)}</text>')
         else:
             lines.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="5" fill="{c_pass}" opacity="0.88"/>')
 
@@ -170,66 +174,115 @@ def export_figmol_triage_bundle(
     ranked_poses: list[dict[str, Any]],
     recipe_meta: dict[str, Any] | None = None,
     top_n: int = 20,
+    created_at_override: str | None = None,
 ) -> dict[str, Any]:
-    """Export a standard `figdock_triage_bundle` directory directly consumable by `FigMOL Studio`."""
+    """Export a lossless, portable `figdock_triage_bundle` directory directly consumable by `FigMOL Studio`."""
     out_dir = validate_safe_path(output_dir, allow_dir=True)
     out_dir.mkdir(parents=True, exist_ok=True)
     rec_safe = validate_safe_path(receptor_path, must_exist=True, allowed_suffixes={".cif", ".mmcif", ".pdb"})
 
     selected = ranked_poses[: max(1, int(top_n))]
     exported_complexes: list[dict[str, Any]] = []
+    skipped_poses: list[dict[str, Any]] = []
+    used_stems: set[str] = set()
 
     for idx, pose in enumerate(selected, start=1):
-        lid = sanitize_identifier(str(pose.get("ligand_id") or f"pose_{idx}"), fallback=f"pose_{idx}")
+        raw_lid = str(pose.get("ligand_id") or f"pose_{idx}")
+        lid = sanitize_identifier(raw_lid, fallback=f"pose_{idx}")
         stem = f"rank{idx:02d}_{lid}"
+        if stem in used_stems:
+            stem = f"{stem}_{idx:02d}"
+        used_stems.add(stem)
         cif_path = out_dir / f"{stem}.cif"
         sdf_copy: Path | None = None
 
         src_cif = pose.get("complex_cif_path")
         src_sdf = pose.get("sdf_path")
 
-        if src_cif and Path(src_cif).exists():
-            shutil.copy2(src_cif, cif_path)
-        elif src_sdf and Path(src_sdf).exists():
-            _assemble_complex_cif(rec_safe, Path(src_sdf), cif_path)
-        else:
+        try:
+            if src_cif and Path(src_cif).exists():
+                shutil.copy2(src_cif, cif_path)
+            elif src_sdf and Path(src_sdf).exists():
+                _assemble_complex_cif(rec_safe, Path(src_sdf), cif_path)
+            else:
+                skipped_poses.append(
+                    {
+                        "rank": idx,
+                        "ligand_id": raw_lid,
+                        "parent_id": pose.get("parent_id"),
+                        "reason": "Neither complex_cif_path nor sdf_path exists on disk.",
+                    }
+                )
+                continue
+        except Exception as exc:
+            skipped_poses.append(
+                {
+                    "rank": idx,
+                    "ligand_id": raw_lid,
+                    "parent_id": pose.get("parent_id"),
+                    "reason": f"Complex assembly failed: {exc}",
+                }
+            )
             continue
 
         if src_sdf and Path(src_sdf).exists():
             sdf_copy = out_dir / f"{stem}.sdf"
             shutil.copy2(src_sdf, sdf_copy)
 
-        # Write FigMOL-compatible sidecar `<stem>_metrics.json` preserving scale purity!
-        # NEVER stuff dimensionless consensus_rank_score into AI `confidence_score`!
+        # Lossless FigDock sidecar (`figdock.triage_sidecar.v1`): preserves EVERY native score & identity field!
         pb_val = pose.get("pb_valid")
+        engine_name = str(pose.get("engine") or "vina")
         sidecar = {
             "schema": "figdock.triage_sidecar.v1",
-            "generator": f"figdock:{pose.get('engine', 'vina')}",
-            "ligand_id": pose.get("ligand_id"),
-            "parent_id": pose.get("parent_id"),
+            "generator": f"figdock:{engine_name}",
+            "engine": engine_name,
+            "ligand_id": raw_lid,
+            "parent_id": pose.get("parent_id") or raw_lid,
+            "pose_rank": pose.get("pose_rank", idx),
             "consensus_rank": pose.get("consensus_rank", idx),
             "figdock_consensus_rank_score": pose.get("consensus_rank_score"),
+            "is_pareto_front": bool(pose.get("is_pareto_front", False)),
             "iptm": pose.get("boltz2_iptm") if pose.get("boltz2_iptm") is not None else pose.get("chai1_iptm"),
             "ptm": pose.get("boltz2_ptm"),
             "vina_kcal_mol": pose.get("vina_kcal_mol"),
             "vinardo_kcal_mol": pose.get("vinardo_kcal_mol"),
             "affinity_pred_value": pose.get("boltz2_affinity_pred"),
             "affinity_probability_binary": pose.get("boltz2_affinity_prob"),
+            "chai1_aggregate_score": pose.get("chai1_aggregate_score"),
+            "chai1_iptm": pose.get("chai1_iptm"),
+            "gnina_cnn_score": pose.get("gnina_cnn_score"),
+            "gnina_cnn_affinity": pose.get("gnina_cnn_affinity"),
             "pb_valid": pb_val,
             "pb_status": "PASS" if pb_val is True else ("FAIL" if pb_val is False else "NOT_EVALUATED"),
+            "pb_pass_count": pose.get("pb_pass_count"),
+            "pb_total_checks": pose.get("pb_total_checks"),
             "pb_pass_ratio": pose.get("pb_pass_ratio"),
             "pb_failed_checks": pose.get("pb_failed_checks", []),
             "rmsd": pose.get("ref_rmsd_a"),
             "ref_rmsd_a": pose.get("ref_rmsd_a"),
+            "rmsd_lb_a": pose.get("rmsd_lb_a"),
+            "rmsd_ub_a": pose.get("rmsd_ub_a"),
+            "cross_engine_rmsd_a": pose.get("cross_engine_rmsd_a"),
             "interface_hbonds": pose.get("interface_hbonds"),
+            "min_protein_dist_a": pose.get("min_protein_dist_a"),
+            "contact_atoms_4a": pose.get("contact_atoms_4a"),
             "buried_dsasa_a2": pose.get("buried_dsasa_a2"),
             "sasa_method": pose.get("sasa_method", "rdFreeSASA_ShrakeRupley"),
-            "dual_paradigm_consensus": pose.get("dual_paradigm_consensus", False),
+            "metal_chelation_count": pose.get("metal_chelation_count", 0),
+            "min_metal_dist_a": pose.get("min_metal_dist_a"),
+            "metal_clash_detected": bool(pose.get("metal_clash_detected", False)),
+            "dual_paradigm_consensus": bool(pose.get("dual_paradigm_consensus", False)),
+            "rank_contributions": pose.get("rank_contributions") or {},
+            "zscore_contributions": pose.get("zscore_contributions") or {},
+            "extra_metrics": pose.get("extra_metrics") or {},
         }
         metrics_file = out_dir / f"{stem}_metrics.json"
-        metrics_file.write_text(json.dumps(sidecar, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        metrics_file.write_text(
+            json.dumps(sidecar, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
 
-        # Also write Boltz-2-style `affinity_<stem>.json` when Boltz-2 affinity is present so FigMOL picks it up natively
         if pose.get("boltz2_affinity_pred") is not None or pose.get("boltz2_affinity_prob") is not None:
             aff_file = out_dir / f"affinity_{stem}.json"
             aff_file.write_text(
@@ -244,29 +297,48 @@ def export_figmol_triage_bundle(
                 encoding="utf-8",
                 newline="\n",
             )
+
+        # Store portable POSIX relative paths inside bundle JSON (cross-OS copy-safe!)
         exported_complexes.append(
             {
                 "rank": idx,
-                "ligand_id": pose.get("ligand_id"),
-                "complex_cif": str(cif_path),
-                "ligand_sdf": str(sdf_copy) if sdf_copy else None,
-                "metrics_json": str(metrics_file),
+                "ligand_id": raw_lid,
+                "parent_id": pose.get("parent_id") or raw_lid,
+                "engine": engine_name,
+                "complex_cif": cif_path.name,
+                "ligand_sdf": sdf_copy.name if sdf_copy else None,
+                "metrics_json": metrics_file.name,
             }
         )
 
-    # 1. Scale-separated figdock_scores.json
+    ts = created_at_override or datetime.now(UTC).isoformat(timespec="seconds")
+    # 1. Scale-separated, portable figdock_scores.json (sanitizing absolute paths from pose copies)
+    portable_poses: list[dict[str, Any]] = []
+    for pose in selected:
+        clean_p = dict(pose)
+        for path_k in ("sdf_path", "complex_cif_path"):
+            if clean_p.get(path_k):
+                clean_p[path_k] = Path(str(clean_p[path_k])).name
+        portable_poses.append(clean_p)
+
     scores_path = out_dir / "figdock_scores.json"
     scores_payload = {
-        "schema": "figdock_triage_bundle.v1",
+        "schema": "figdock_triage_bundle.v2",
         "figdock_version": __version__,
-        "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "created_at": ts,
         "receptor_file": rec_safe.name,
         "receptor_sha256": _file_sha256(rec_safe),
         "exported_count": len(exported_complexes),
+        "skipped_count": len(skipped_poses),
         "complexes": exported_complexes,
-        "ranked_poses": selected,
+        "skipped_poses": skipped_poses,
+        "ranked_poses": portable_poses,
     }
-    scores_path.write_text(json.dumps(scores_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    scores_path.write_text(
+        json.dumps(scores_payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
 
     # 2. Formula-injection-safe figdock_leaderboard.csv
     csv_path = out_dir / "figdock_leaderboard.csv"
@@ -284,6 +356,9 @@ def export_figmol_triage_bundle(
         "ref_rmsd_a",
         "interface_hbonds",
         "buried_dsasa_a2",
+        "metal_chelation_count",
+        "min_metal_dist_a",
+        "metal_clash_detected",
         "dual_paradigm_consensus",
         "is_pareto_front",
         "consensus_rank_score",
@@ -312,23 +387,32 @@ def export_figmol_triage_bundle(
     recipe = {
         "schema": "figdock.recipe.v1",
         "figdock_version": __version__,
-        "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "generated_at": ts,
         "receptor": {"filename": rec_safe.name, "sha256": _file_sha256(rec_safe)},
         "parameters": recipe_meta or {},
         "exported_complexes": len(exported_complexes),
+        "skipped_poses": len(skipped_poses),
     }
     recipe_path = out_dir / "docking_recipe.yaml"
     recipe_path.write_text(yaml.safe_dump(recipe, sort_keys=False), encoding="utf-8", newline="\n")
 
-    # 5. Honest academic methods.txt (disclosing physical units, actual PB evaluation status & AI OOD limits)
+    # 5. Honest academic methods.txt (exact PoseBusters coverage disclosure — never overclaims partial gating!)
     engines_used = sorted({str(p.get("engine") or "unknown") for p in selected})
-    any_pb_eval = any(p.get("pb_valid") is not None for p in selected)
-    pb_sentence = (
-        "Output poses were gated through PoseBusters v0.6.5 (BSD-3-Clause) physical plausibility checks and ranked via "
-        "scale-separated median-imputed ordinal rank averaging and Pareto frontier analysis without blending incompatible scoring units. "
-        if any_pb_eval
-        else "PoseBusters physical gating was not run on these poses (`pb_valid=NOT_EVALUATED`); run `figdock validate` before publication. "
-    )
+    pb_eval_n = sum(1 for p in selected if p.get("pb_valid") is not None)
+    if selected and pb_eval_n == len(selected):
+        pb_sentence = (
+            f"All {pb_eval_n}/{len(selected)} exported poses were gated through PoseBusters v0.6.5 (BSD-3-Clause) physical plausibility checks and ranked via "
+            "scale-separated evidence-weighted ordinal rank averaging and Pareto frontier analysis without blending incompatible scoring units. "
+        )
+    elif pb_eval_n > 0:
+        pb_sentence = (
+            f"Partial PoseBusters coverage: {pb_eval_n}/{len(selected)} exported poses were gated through PoseBusters v0.6.5 (BSD-3-Clause); "
+            f"the remaining {len(selected) - pb_eval_n} pose(s) are explicitly marked `NOT_EVALUATED`. "
+        )
+    else:
+        pb_sentence = (
+            "PoseBusters physical gating was not run on these poses (`pb_valid=NOT_EVALUATED`); run `figdock validate` before publication. "
+        )
     methods_text = (
         f"Molecular docking and affinity funnel curation were performed with FigDock v{__version__} (MIT license, zero GPL).\n"
         f"Receptor preparation used Gemmi (MPL-2.0) altloc/buffer cleaning with explicit catalytic metal and cofactor preservation, "
@@ -348,7 +432,17 @@ def export_figmol_triage_bundle(
     return {
         "bundle_dir": str(out_dir),
         "exported_count": len(exported_complexes),
-        "complexes": exported_complexes,
+        "skipped_count": len(skipped_poses),
+        "skipped_poses": skipped_poses,
+        "complexes": [
+            {
+                **c,
+                "complex_cif": str(out_dir / c["complex_cif"]),
+                "ligand_sdf": str(out_dir / c["ligand_sdf"]) if c.get("ligand_sdf") else None,
+                "metrics_json": str(out_dir / c["metrics_json"]),
+            }
+            for c in exported_complexes
+        ],
         "scores_json": str(scores_path),
         "leaderboard_csv": str(csv_path),
         "sar_svg_path": str(sar_svg_path),

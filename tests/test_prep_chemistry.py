@@ -91,6 +91,21 @@ def test_prepare_receptor_all_five_cc0_benchmarks_zero_metal_loss(tmp_path: Path
     assert {"A", "B"}.issubset(kept_chains)
     assert any(lig["resname"] == "XK2" for lig in r_1hvr["extracted_ligands"])
 
+    # 6. 1AZM: Carbonic Anhydrase II + catalytic ZN2+ + automatic Zn-coordinating HIS locks (Codex P1-2!)
+    r_1azm = prepare_receptor(
+        receptor_input=BENCHMARKS / "1AZM.cif",
+        output_dir=tmp_path / "1azm",
+        ph=7.4,
+        keep_metals=True,
+        keep_bridge_waters=True,
+    )
+    assert any(m["resname"] == "ZN" for m in r_1azm["kept"]["metals"])
+    assert any(lig["resname"] == "AZM" for lig in r_1azm["extracted_ligands"])
+    assert len(r_1azm["metal_coordinated_locks"]) >= 3  # Classic Zn(His94)(His96)(His119) triad!
+    assert all(lk["locked_state"] in ("HID", "HIE") for lk in r_1azm["metal_coordinated_locks"])
+    pdbqt_1azm = Path(r_1azm["outputs"]["receptor_rigid_pdbqt"]).read_text(encoding="utf-8")
+    assert "ZN" in pdbqt_1azm and " Zn" in pdbqt_1azm
+
 
 def test_ligand_prep_desalting_ph74_chirality_pains_macrocycle_and_rejections(tmp_path: Path) -> None:
     ligs = [
@@ -164,6 +179,23 @@ def test_ligand_prep_desalting_ph74_chirality_pains_macrocycle_and_rejections(tm
     assert all(v["pdbqt_path"] and Path(v["pdbqt_path"]).exists() for v in mac)
 
 
+def test_dimorphite_failure_surfaced_honestly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import dimorphite_dl
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("injected dimorphite failure")
+
+    monkeypatch.setattr(dimorphite_dl, "protonate_smiles", _boom)
+    res = prepare_ligands(
+        output_dir=tmp_path / "dim_fail",
+        ligands=[{"id": "phenol", "smiles": "Oc1ccccc1"}],
+        enumerate_protonation=True,
+    )
+    assert res["backends"]["protonation"]["invoked"] is False
+    assert res["backends"]["protonation"]["failed_parents"] == 1
+    assert any("Dimorphite-DL protonation failed" in w for w in res["warnings"])
+
+
 def test_pocket_box_all_three_modes(tmp_path: Path) -> None:
     rec = prepare_receptor(receptor_input=BENCHMARKS / "1M17.cif", output_dir=tmp_path / "rec_1m17", ph=7.4)
     clean_cif = rec["outputs"]["receptor_clean_cif"]
@@ -228,3 +260,116 @@ def test_receptor_protonation_overrides_honest_ash_and_lyn(tmp_path: Path) -> No
     assert lyn_out.name == "LYN"
     hz_atoms = [a.name.strip() for a in lyn_out if a.element.name == "H" and a.name.strip().upper().startswith(("HZ", "HNZ"))]
     assert len(hz_atoms) == 2
+
+
+def test_metalloenzyme_coordination_geometry_qc_real_and_synthetic_clash(tmp_path: Path) -> None:
+    """General-purpose metal QC (zero PDB ID hardcoding): verifies real 1AZM Zn, 1A3N Heme-Fe, 1A4G Ca & catches synthetic clash/orphan."""
+    from figdock.science.receptor_prep import audit_metal_coordination
+
+    # 1. 1AZM: Carbonic Anhydrase II Zn2+ after AZM extraction -> 3 protein His donors (open tetrahedral active site, ~2.08 A)
+    r_1azm = prepare_receptor(receptor_input=BENCHMARKS / "1AZM.cif", output_dir=tmp_path / "m_1azm", ph=7.4, keep_metals=True)
+    m_azm = r_1azm["metal_coordination_audit"]
+    assert m_azm["metal_center_count"] == 1
+    assert m_azm["red_alert_count"] == 0
+    zn = m_azm["centers"][0]
+    assert zn["element"] == "ZN"
+    assert zn["coordination_number"] == 3
+    assert zn["geometry"] == "open_tetrahedral_active_site"
+    assert zn["mean_distance_a"] is not None and 1.90 <= zn["mean_distance_a"] <= 2.25
+    assert zn["status"] == "PASS"
+
+    # 2. 1A3N: 4x Heme Fe -> 5-coord square pyramidal (4 porphyrin N + 1 proximal His NE2), Addison tau5 < 0.35
+    r_1a3n = prepare_receptor(receptor_input=BENCHMARKS / "1A3N.cif", output_dir=tmp_path / "m_1a3n", ph=7.4, keep_cofactors=True)
+    m_1a3n = r_1a3n["metal_coordination_audit"]
+    assert m_1a3n["metal_center_count"] == 4
+    assert m_1a3n["red_alert_count"] == 0
+    for fe in m_1a3n["centers"]:
+        assert fe["element"] == "FE"
+        assert fe["in_cofactor"] is True
+        assert fe["coordination_number"] == 5
+        assert fe["geometry"] == "square_pyramidal"
+        assert fe["tau_parameter"] is not None and fe["tau_parameter"] < 0.35
+        assert fe["status"] == "PASS"
+
+    # 3. 1A4G: 2 structural Ca2+ ions (CN=5, ~2.49 A, PASS) + 1 symmetry-contact solvent Ca2+ honestly flagged uncoordinated!
+    r_1a4g = prepare_receptor(receptor_input=BENCHMARKS / "1A4G.cif", output_dir=tmp_path / "m_1a4g", ph=7.4, keep_metals=True)
+    m_1a4g = r_1a4g["metal_coordination_audit"]
+    assert m_1a4g["metal_center_count"] >= 2
+    structural_ca = [c for c in m_1a4g["centers"] if c["element"] == "CA" and c["coordination_number"] >= 4 and c["status"] == "PASS"]
+    assert len(structural_ca) >= 2
+    assert all(2.20 <= c["mean_distance_a"] <= 2.75 for c in structural_ca)
+
+    # 4. Synthetic negative tests: abnormally short Zn-O clash (1.20 A) + floating uncoordinated MG ion
+    syn = gemmi.Structure()
+    syn.add_model(gemmi.Model("1"))
+    ch = gemmi.Chain("A")
+
+    r_zn = gemmi.Residue()
+    r_zn.name = "ZN"
+    r_zn.seqid = gemmi.SeqId(501, " ")
+    a_zn = gemmi.Atom()
+    a_zn.name = "ZN"
+    a_zn.element = gemmi.Element("Zn")
+    a_zn.pos = gemmi.Position(0.0, 0.0, 0.0)
+    r_zn.add_atom(a_zn)
+    ch.add_residue(r_zn)
+
+    r_asp = gemmi.Residue()
+    r_asp.name = "ASP"
+    r_asp.seqid = gemmi.SeqId(10, " ")
+    a_od = gemmi.Atom()
+    a_od.name = "OD1"
+    a_od.element = gemmi.Element("O")
+    a_od.pos = gemmi.Position(1.20, 0.0, 0.0)  # Impossible 1.20 A clash!
+    r_asp.add_atom(a_od)
+    ch.add_residue(r_asp)
+
+    r_mg = gemmi.Residue()
+    r_mg.name = "MG"
+    r_mg.seqid = gemmi.SeqId(502, " ")
+    a_mg = gemmi.Atom()
+    a_mg.name = "MG"
+    a_mg.element = gemmi.Element("Mg")
+    a_mg.pos = gemmi.Position(25.0, 25.0, 25.0)  # Detached orphan ion!
+    r_mg.add_atom(a_mg)
+    ch.add_residue(r_mg)
+
+    syn[0].add_chain(ch)
+    syn_audit = audit_metal_coordination(syn)
+    assert syn_audit["metal_center_count"] == 2
+    assert syn_audit["red_alert_count"] == 2
+    assert syn_audit["all_ok"] is False
+    by_el = {c["element"]: c for c in syn_audit["centers"]}
+    assert any(a["code"] == "SHORT_METAL_BOND_CLASH" for a in by_el["ZN"]["alerts"])
+    assert any(a["code"] == "MISSING_COORDINATION" for a in by_el["MG"]["alerts"])
+
+    # 5. strict_metal_qc=True fails closed on RED alerts (e.g. 1A4G uncoordinated bulk symmetry-axis CA)
+    with pytest.raises(ValueError, match="strict_metal_qc=True rejected receptor"):
+        prepare_receptor(
+            receptor_input=BENCHMARKS / "1A4G.cif",
+            output_dir=tmp_path / "strict_fail",
+            ph=7.4,
+            keep_metals=True,
+            strict_metal_qc=True,
+        )
+
+
+def test_high_flex_multi_conformer_etkdgv3_sampling(tmp_path: Path) -> None:
+    """High-flexibility multi-conformer mode generates diverse RMS-pruned ETKDGv3 conformers with verified chirality & PDBQTs."""
+    xk2_true_smi = "O=C1N(Cc2ccc3ccccc3c2)[C@H](Cc2ccccc2)[C@H](O)[C@@H](O)[C@@H](Cc2ccccc2)N1Cc1ccc2ccccc2c1"
+    res = prepare_ligands(
+        output_dir=tmp_path / "high_flex_xk2",
+        ligands=[{"id": "XK2", "smiles": xk2_true_smi}],
+        ph=7.4,
+        enumerate_protonation=False,
+        enumerate_tautomers=False,
+        enumerate_stereoisomers=False,
+        high_flex_mode=True,
+        num_conformers=4,
+        seed=42,
+    )
+    assert res["prepared_variants_count"] >= 2
+    assert all(v["parent_id"] == "XK2" for v in res["variants"])
+    assert all(v["chirality_verified"] is True for v in res["variants"])
+    assert all(v["pdbqt_path"] and Path(v["pdbqt_path"]).exists() for v in res["variants"])
+    assert {v["conformer_index"] for v in res["variants"]} == set(range(1, res["prepared_variants_count"] + 1))

@@ -16,6 +16,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -222,28 +223,65 @@ def resolve_executable(
 
 
 def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
-    """Reliably terminate a subprocess and any child processes across Windows & POSIX."""
+    """Reliably terminate a subprocess and its entire process tree across Windows & POSIX."""
     try:
         if sys.platform == "win32":
-            subprocess.run(
+            res = subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                 capture_output=True,
                 timeout=10,
                 shell=False,
                 check=False,
             )
+            if res.returncode != 0:
+                proc.kill()
         else:
+            pgid: int | None = None
             try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                pgid = os.getpgid(proc.pid)
+                os.killpg(pgid, signal.SIGTERM)
             except Exception:
                 proc.terminate()
             try:
-                proc.wait(timeout=3)
+                proc.wait(timeout=2.0)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                if pgid is not None:
+                    try:
+                        os.killpg(pgid, signal.SIGKILL)
+                    except Exception:
+                        proc.kill()
+                else:
+                    proc.kill()
     except Exception:
         try:
             proc.kill()
+        except Exception:
+            pass
+
+
+def _drain_stream_bounded(stream: Any, chunks: list[str], max_bytes: int) -> None:
+    """Drain a text pipe in bounded chunks so noisy CLIs neither deadlock nor OOM the server."""
+    if stream is None:
+        return
+    captured = 0
+    truncated = False
+    try:
+        while True:
+            buf = stream.read(8192)
+            if not buf:
+                break
+            if captured < max_bytes:
+                keep = buf[: max_bytes - captured]
+                chunks.append(keep)
+                captured += len(keep)
+            elif not truncated:
+                chunks.append("\n[... output truncated at safety cap ...]\n")
+                truncated = True
+    except Exception:
+        pass
+    finally:
+        try:
+            stream.close()
         except Exception:
             pass
 
@@ -255,8 +293,9 @@ def run_safe_subprocess(
     timeout_s: int = 300,
     env: dict[str, str] | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    max_output_bytes: int = 4 * 1024 * 1024,
 ) -> subprocess.CompletedProcess[str]:
-    """Execute a validated argv list strictly with `shell=False`, active cancellation & offline proxy lockdown."""
+    """Execute a validated argv list strictly with `shell=False`, bounded streaming pipes, active tree-cancel & offline lockdown."""
     if not argv or not isinstance(argv, list):
         raise ValueError("Subprocess argv must be a non-empty list of strings.")
     for arg in argv:
@@ -267,13 +306,14 @@ def run_safe_subprocess(
         raise FileNotFoundError(f"Executable not found: {argv[0]}")
 
     run_env = os.environ.copy()
-    if is_offline_mode():
-        # Hard air-gap lockdown for child processes
-        run_env["HTTP_PROXY"] = "http://127.0.0.1:1"
-        run_env["HTTPS_PROXY"] = "http://127.0.0.1:1"
-        run_env["NO_PROXY"] = ""
     if env:
         run_env.update(env)
+    # Enforce air-gap proxy lockdown AFTER caller env merge so caller env can NEVER bypass `--offline`!
+    if is_offline_mode():
+        run_env["HTTP_PROXY"] = "http://127.0.0.1:1"
+        run_env["HTTPS_PROXY"] = "http://127.0.0.1:1"
+        run_env["ALL_PROXY"] = "http://127.0.0.1:1"
+        run_env["NO_PROXY"] = ""
 
     popen_kwargs: dict[str, Any] = {
         "cwd": str(cwd) if cwd else None,
@@ -289,28 +329,28 @@ def run_safe_subprocess(
         popen_kwargs["start_new_session"] = True
 
     proc = subprocess.Popen(argv, **popen_kwargs)
-    deadline = time.monotonic() + float(timeout_s)
+    out_chunks: list[str] = []
+    err_chunks: list[str] = []
+    t_out = threading.Thread(target=_drain_stream_bounded, args=(proc.stdout, out_chunks, max_output_bytes), daemon=True)
+    t_err = threading.Thread(target=_drain_stream_bounded, args=(proc.stderr, err_chunks, max_output_bytes), daemon=True)
+    t_out.start()
+    t_err.start()
 
-    # Use communicate(timeout=0.15) loop so stdout/stderr pipes are continuously drained
-    # (prevents OS pipe buffer deadlock when children emit >4KB on Windows / >64KB on Linux!).
+    deadline = time.monotonic() + float(timeout_s)
     while True:
-        remaining = deadline - time.monotonic()
+        rc = proc.poll()
+        if rc is not None:
+            t_out.join(timeout=2.0)
+            t_err.join(timeout=2.0)
+            return subprocess.CompletedProcess(argv, rc, "".join(out_chunks), "".join(err_chunks))
         if cancel_check is not None and cancel_check():
             _terminate_process_tree(proc)
-            try:
-                proc.communicate(timeout=2.0)
-            except Exception:
-                pass
+            t_out.join(timeout=2.0)
+            t_err.join(timeout=2.0)
             raise InterruptedError(f"Subprocess `{Path(argv[0]).name}` canceled by user.")
-        if remaining <= 0:
+        if time.monotonic() > deadline:
             _terminate_process_tree(proc)
-            try:
-                out, err = proc.communicate(timeout=2.0)
-            except Exception:
-                out, err = "", ""
-            raise subprocess.TimeoutExpired(argv, timeout_s, output=out, stderr=err)
-        try:
-            out, err = proc.communicate(timeout=min(0.15, remaining))
-            return subprocess.CompletedProcess(argv, proc.returncode or 0, out or "", err or "")
-        except subprocess.TimeoutExpired:
-            continue
+            t_out.join(timeout=2.0)
+            t_err.join(timeout=2.0)
+            raise subprocess.TimeoutExpired(argv, timeout_s, output="".join(out_chunks), stderr="".join(err_chunks))
+        time.sleep(0.1)

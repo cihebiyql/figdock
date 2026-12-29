@@ -7,6 +7,8 @@ SSH/Slurm GPU batch bundle export for screening 1,000-100,000+ compounds. Zero m
 from __future__ import annotations
 
 import shlex
+import shutil
+import sys
 from pathlib import Path
 from typing import Any, Literal
 
@@ -23,7 +25,7 @@ class UniDockEngine(BaseDockingEngine):
     engine_name = "unidock"
 
     def check_available(self) -> EngineStatus:
-        exe = resolve_executable(["unidock"], env_var="FIGDOCK_UNIDOCK_BIN", allowed_basenames={"unidock"})
+        exe = None if sys.platform == "win32" else resolve_executable(["unidock"], env_var="FIGDOCK_UNIDOCK_BIN", allowed_basenames={"unidock"})
         version: str | None = None
         if exe is not None:
             try:
@@ -50,7 +52,7 @@ class UniDockEngine(BaseDockingEngine):
             notes=(
                 "GPU-accelerated Vina/Vinardo docking (~1000x faster than CPU Vina for large libraries)."
                 if available
-                else "Not installed locally. Use `export_remote_bundle()` to generate a ready-to-submit Slurm GPU screening bundle."
+                else "Not available natively on this host (Uni-Dock requires Linux/CUDA GPU). Use `export_remote_bundle()` (supports RTX 3080/4090/A100 profiles)."
             ),
             install_hint="Install on Linux/WSL2 CUDA GPU: `conda install -c conda-forge unidock` or set `FIGDOCK_UNIDOCK_BIN`.",
         )
@@ -128,6 +130,8 @@ class UniDockEngine(BaseDockingEngine):
             seed=seed,
         )
         out_poses_dir = Path(prep["output_dir"]) / "unidock_poses"
+        if out_poses_dir.exists():
+            shutil.rmtree(out_poses_dir, ignore_errors=True)
         out_poses_dir.mkdir(exist_ok=True)
         argv = [
             status.executable_path,
@@ -173,6 +177,7 @@ class UniDockEngine(BaseDockingEngine):
         num_modes: int = 5,
         seed: int = 2026,
         slurm_partition: str = "gpu",
+        gpu_profile: str = "rtx4090",
     ) -> dict[str, Any]:
         prep = self.prepare_inputs(
             receptor_pdbqt=receptor_pdbqt,
@@ -205,7 +210,7 @@ class UniDockEngine(BaseDockingEngine):
             f"--scoring {shlex.quote(scoring)} --search_mode {shlex.quote(search_mode)} "
             f"--num_modes {prep['num_modes']} --seed {prep['seed']} --dir outputs"
         )
-        backend = ComputeBackend(mode="remote_bundle", slurm_partition=slurm_partition, gpus=1)
+        backend = ComputeBackend(mode="remote_bundle", slurm_partition=slurm_partition, gpus=1, gpu_profile=gpu_profile)  # type: ignore[arg-type]
         return backend.build_remote_bundle(
             out_dir=Path(output_dir),
             engine_name="unidock",
@@ -218,8 +223,9 @@ class UniDockEngine(BaseDockingEngine):
     def parse_outputs(self, output_dir: Path, **kwargs: Any) -> list[PoseResult]:
         safe_dir = validate_safe_path(output_dir, must_exist=True, allow_dir=True)
         scoring = str(kwargs.get("scoring") or "vina")
-        parsed_dir = safe_dir / "parsed_poses"
-        parsed_dir.mkdir(exist_ok=True)
+        extract_dir_arg = kwargs.get("extract_dir")
+        parsed_dir = validate_safe_path(extract_dir_arg, allow_dir=True) if extract_dir_arg else (safe_dir / "parsed_poses")
+        parsed_dir.mkdir(parents=True, exist_ok=True)
         poses: list[PoseResult] = []
         for sdf_path in sorted(safe_dir.glob("*.sdf")):
             mols = safe_read_sdf(sdf_path, remove_hs=False, sanitize=True)

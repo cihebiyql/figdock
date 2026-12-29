@@ -10,6 +10,8 @@ Cross-platform execution strategy (zero GPL, zero mock scores):
 from __future__ import annotations
 
 import importlib.util
+import json
+import math
 import re
 import shlex
 import shutil
@@ -24,7 +26,7 @@ from rdkit import Chem
 from figdock.compat import safe_write_sdf
 from figdock.engines.base import BaseDockingEngine, EngineStatus, PoseResult
 from figdock.jobs.compute_backend import ComputeBackend, plan_staged_input_names
-from figdock.science.validation_rank import infer_parent_id
+from figdock.science.validation_rank import compute_symmetric_heavy_atom_rmsd, infer_parent_id
 from figdock.security import resolve_executable, run_safe_subprocess, sanitize_identifier, validate_safe_path
 
 _VINA_REMARK_RE = re.compile(
@@ -137,6 +139,44 @@ def pdbqt_poses_to_sdf(
     return poses
 
 
+def _merge_multistart_poses(
+    poses: list[PoseResult],
+    *,
+    keep_n: int,
+    rmsd_cutoff_a: float = 0.5,
+) -> list[PoseResult]:
+    """Shared local/remote multi-start pose merger: score-sort, heavy-atom RMSD dedup (< 0.5 A) & clean rank reset."""
+    sorted_p = sorted(
+        poses,
+        key=lambda p: (
+            p.vina_kcal_mol
+            if p.vina_kcal_mol is not None
+            else (p.vinardo_kcal_mol if p.vinardo_kcal_mol is not None else 999.0)
+        ),
+    )
+    deduped: list[PoseResult] = []
+    for p_obj in sorted_p:
+        is_dup = False
+        if p_obj.sdf_path and Path(p_obj.sdf_path).exists():
+            for kept_p in deduped:
+                if kept_p.sdf_path and Path(kept_p.sdf_path).exists():
+                    rmsd = compute_symmetric_heavy_atom_rmsd(p_obj.sdf_path, kept_p.sdf_path)
+                    if rmsd is not None and rmsd < rmsd_cutoff_a:
+                        is_dup = True
+                        break
+        if not is_dup:
+            deduped.append(p_obj)
+        if len(deduped) >= keep_n:
+            break
+    for new_rank, p_obj in enumerate(deduped, start=1):
+        p_obj.extra_metrics["start_local_pose_rank"] = p_obj.pose_rank
+        p_obj.pose_rank = new_rank
+        # Start-local rmsd_lb/ub are relative to each individual seed's rank-1, not the global merged rank-1
+        p_obj.rmsd_lb_a = None
+        p_obj.rmsd_ub_a = None
+    return deduped
+
+
 class VinaEngine(BaseDockingEngine):
     """AutoDock Vina v1.2.7 (Apache-2.0) local + remote-bundle engine."""
 
@@ -204,8 +244,15 @@ class VinaEngine(BaseDockingEngine):
 
         if len(box_center) != 3 or len(box_size) != 3:
             raise ValueError("box_center and box_size must each contain exactly 3 floats [x, y, z].")
-        if any(float(s) <= 0 for s in box_size):
-            raise ValueError("All box_size dimensions must be > 0 A.")
+        c_vals = [float(x) for x in box_center]
+        s_vals = [float(s) for s in box_size]
+        e_range = float(energy_range)
+        if not all(math.isfinite(v) for v in (*c_vals, *s_vals, e_range)):
+            raise ValueError("box_center, box_size, and energy_range must all be finite numbers (no NaN/Inf).")
+        if any(s <= 0.0 or s > 80.0 for s in s_vals):
+            raise ValueError("All box_size dimensions must be strictly in (0, 80] A.")
+        if e_range <= 0.0 or e_range > 50.0:
+            raise ValueError("energy_range must be strictly in (0, 50] kcal/mol.")
         if scoring not in ("vina", "vinardo"):
             raise ValueError(f"Unsupported Vina scoring function `{scoring}`; use 'vina' or 'vinardo'.")
 
@@ -267,6 +314,7 @@ class VinaEngine(BaseDockingEngine):
         num_modes: int = 9,
         energy_range: float = 3.0,
         seed: int = 2026,
+        num_starts: int = 1,
         cpu: int = 0,
         timeout_per_ligand_s: int = 600,
         progress_cb: Any | None = None,
@@ -298,7 +346,10 @@ class VinaEngine(BaseDockingEngine):
 
         all_poses: list[PoseResult] = []
         failed_ligands: list[dict[str, str]] = []
+        succeeded_ligand_ids: set[str] = set()
         total = len(prep["ligands"])
+        n_starts = max(1, min(int(num_starts), 8))
+        seed_schedule = [int(prep["seed"]) + 101 * s_i for s_i in range(n_starts)]
 
         # On Windows, stage inputs/outputs in a pure-ASCII temp dir if target paths contain non-ASCII chars
         # so Vina's C++ std::ifstream/std::ofstream never fails on Chinese/Unicode paths.
@@ -324,100 +375,117 @@ class VinaEngine(BaseDockingEngine):
 
             for idx, lig in enumerate(prep["ligands"], start=1):
                 if cancel_check is not None and cancel_check():
-                    break
+                    raise InterruptedError("Vina docking job canceled by user.")
                 lid = lig["ligand_id"]
                 pid = lig["parent_id"]
                 if progress_cb is not None:
                     progress_cb(round(5.0 + 90.0 * (idx - 1) / max(1, total), 1), f"Vina docking {lid} ({idx}/{total})")
 
-                out_pdbqt = out_dir / f"{lid}_vina_out.pdbqt"
-                out_sdf = out_dir / f"{lid}_vina_poses.sdf"
+                lig_poses_accum: list[PoseResult] = []
+                for start_i, run_seed in enumerate(seed_schedule, start=1):
+                    if cancel_check is not None and cancel_check():
+                        raise InterruptedError("Vina docking job canceled by user.")
+                    start_tag = f"{lid}_s{start_i}" if n_starts > 1 else lid
+                    out_pdbqt = out_dir / f"{start_tag}_vina_out.pdbqt"
+                    out_sdf = out_dir / f"{start_tag}_vina_poses.sdf"
 
-                try:
-                    if stage_root is not None:
-                        lig_run = stage_root / f"lig_{idx}.pdbqt"
-                        res_run = stage_root / f"out_{idx}.pdbqt"
-                        shutil.copy2(lig["pdbqt_path"], lig_run)
-                    else:
-                        lig_run = Path(lig["pdbqt_path"])
-                        res_run = out_pdbqt
-
-                    if bin_path is not None:
-                        argv = [
-                            str(bin_path),
-                            "--receptor",
-                            str(rec_run),
-                            "--ligand",
-                            str(lig_run),
-                            "--center_x",
-                            f"{prep['box_center'][0]:.3f}",
-                            "--center_y",
-                            f"{prep['box_center'][1]:.3f}",
-                            "--center_z",
-                            f"{prep['box_center'][2]:.3f}",
-                            "--size_x",
-                            f"{prep['box_size'][0]:.3f}",
-                            "--size_y",
-                            f"{prep['box_size'][1]:.3f}",
-                            "--size_z",
-                            f"{prep['box_size'][2]:.3f}",
-                            "--scoring",
-                            str(prep["scoring"]),
-                            "--exhaustiveness",
-                            str(prep["exhaustiveness"]),
-                            "--num_modes",
-                            str(prep["num_modes"]),
-                            "--energy_range",
-                            f"{prep['energy_range']:.2f}",
-                            "--seed",
-                            str(prep["seed"]),
-                            "--out",
-                            str(res_run),
-                        ]
-                        if flex_run is not None:
-                            argv.extend(["--flex", str(flex_run)])
-                        if prep["cpu"] > 0:
-                            argv.extend(["--cpu", str(prep["cpu"])])
-
-                        proc = run_safe_subprocess(argv, timeout_s=timeout_per_ligand_s, cancel_check=cancel_check)
-                        if proc.returncode != 0 or not res_run.exists():
-                            err_txt = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()[:600]
-                            failed_ligands.append({"ligand_id": lid, "reason": f"Vina failed: {err_txt}"})
-                            continue
+                    try:
                         if stage_root is not None:
-                            shutil.copy2(res_run, out_pdbqt)
-                    else:
-                        # Python `vina` package path (Linux/macOS)
-                        from vina import Vina
-
-                        v = Vina(sf_name=str(prep["scoring"]), cpu=int(prep["cpu"]), seed=int(prep["seed"]), verbosity=0)
-                        if flex_run is not None:
-                            v.set_receptor(str(rec_run), str(flex_run))
+                            lig_run = stage_root / f"lig_{idx}.pdbqt"
+                            res_run = stage_root / f"out_{idx}_{start_i}.pdbqt"
+                            if start_i == 1:
+                                shutil.copy2(lig["pdbqt_path"], lig_run)
                         else:
-                            v.set_receptor(str(rec_run))
-                        v.set_ligand_from_file(str(lig_run))
-                        v.compute_vina_maps(center=prep["box_center"], box_size=prep["box_size"])
-                        v.dock(exhaustiveness=int(prep["exhaustiveness"]), n_poses=int(prep["num_modes"]))
-                        v.write_poses(str(out_pdbqt), n_poses=int(prep["num_modes"]), overwrite=True)
+                            lig_run = Path(lig["pdbqt_path"])
+                            res_run = out_pdbqt
 
-                    poses = pdbqt_poses_to_sdf(
-                        out_pdbqt,
-                        out_sdf,
-                        ligand_id=lid,
-                        parent_id=pid,
-                        scoring=str(prep["scoring"]),
-                    )
-                    all_poses.extend(poses)
-                except InterruptedError:
-                    raise
-                except Exception as exc:
-                    failed_ligands.append({"ligand_id": lid, "reason": str(exc)})
+                        if bin_path is not None:
+                            argv = [
+                                str(bin_path),
+                                "--receptor",
+                                str(rec_run),
+                                "--ligand",
+                                str(lig_run),
+                                "--center_x",
+                                f"{prep['box_center'][0]:.3f}",
+                                "--center_y",
+                                f"{prep['box_center'][1]:.3f}",
+                                "--center_z",
+                                f"{prep['box_center'][2]:.3f}",
+                                "--size_x",
+                                f"{prep['box_size'][0]:.3f}",
+                                "--size_y",
+                                f"{prep['box_size'][1]:.3f}",
+                                "--size_z",
+                                f"{prep['box_size'][2]:.3f}",
+                                "--scoring",
+                                str(prep["scoring"]),
+                                "--exhaustiveness",
+                                str(prep["exhaustiveness"]),
+                                "--num_modes",
+                                str(prep["num_modes"]),
+                                "--energy_range",
+                                f"{prep['energy_range']:.2f}",
+                                "--seed",
+                                str(run_seed),
+                                "--out",
+                                str(res_run),
+                            ]
+                            if flex_run is not None:
+                                argv.extend(["--flex", str(flex_run)])
+                            if prep["cpu"] > 0:
+                                argv.extend(["--cpu", str(prep["cpu"])])
+
+                            proc = run_safe_subprocess(argv, timeout_s=timeout_per_ligand_s, cancel_check=cancel_check)
+                            if proc.returncode != 0 or not res_run.exists():
+                                err_txt = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()[:600]
+                                failed_ligands.append({"ligand_id": start_tag, "reason": f"Vina failed: {err_txt}"})
+                                continue
+                            if stage_root is not None:
+                                shutil.copy2(res_run, out_pdbqt)
+                        else:
+                            # Python `vina` package path (Linux/macOS)
+                            from vina import Vina
+
+                            v = Vina(sf_name=str(prep["scoring"]), cpu=int(prep["cpu"]), seed=int(run_seed), verbosity=0)
+                            if flex_run is not None:
+                                v.set_receptor(str(rec_run), str(flex_run))
+                            else:
+                                v.set_receptor(str(rec_run))
+                            v.set_ligand_from_file(str(lig_run))
+                            v.compute_vina_maps(center=prep["box_center"], box_size=prep["box_size"])
+                            v.dock(exhaustiveness=int(prep["exhaustiveness"]), n_poses=int(prep["num_modes"]))
+                            v.write_poses(str(out_pdbqt), n_poses=int(prep["num_modes"]), overwrite=True)
+
+                        poses = pdbqt_poses_to_sdf(
+                            out_pdbqt,
+                            out_sdf,
+                            ligand_id=start_tag,
+                            parent_id=pid,
+                            scoring=str(prep["scoring"]),
+                        )
+                        for p_obj in poses:
+                            p_obj.extra_metrics["vina_seed"] = run_seed
+                            p_obj.extra_metrics["start_index"] = start_i
+                        lig_poses_accum.extend(poses)
+                    except InterruptedError:
+                        raise
+                    except Exception as exc:
+                        failed_ligands.append({"ligand_id": start_tag, "reason": str(exc)})
+
+                if n_starts > 1 and lig_poses_accum:
+                    keep_n = max(int(prep["num_modes"]), n_starts * 3)
+                    all_poses.extend(_merge_multistart_poses(lig_poses_accum, keep_n=keep_n, rmsd_cutoff_a=0.5))
+                    succeeded_ligand_ids.add(lid)
+                elif lig_poses_accum:
+                    all_poses.extend(lig_poses_accum)
+                    succeeded_ligand_ids.add(lid)
         finally:
             if stage_ctx is not None:
                 stage_ctx.cleanup()
 
         if progress_cb is not None:
-            progress_cb(100.0, f"Vina finished: {len(all_poses)} poses across {total - len(failed_ligands)}/{total} ligands.")
+            progress_cb(100.0, f"Vina finished: {len(all_poses)} poses across {len(succeeded_ligand_ids)}/{total} ligands.")
 
         return {
             "mode": "local",
@@ -425,6 +493,7 @@ class VinaEngine(BaseDockingEngine):
             "engine_version": status.version,
             "scoring": scoring,
             "seed": seed,
+            "num_starts": n_starts,
             "exhaustiveness": exhaustiveness,
             "box_center": prep["box_center"],
             "box_size": prep["box_size"],
@@ -446,6 +515,7 @@ class VinaEngine(BaseDockingEngine):
         scoring: Literal["vina", "vinardo"] = "vina",
         exhaustiveness: int = 8,
         num_modes: int = 9,
+        num_starts: int = 1,
         seed: int = 2026,
         slurm_partition: str = "cpu",
     ) -> dict[str, Any]:
@@ -461,6 +531,8 @@ class VinaEngine(BaseDockingEngine):
             num_modes=num_modes,
             seed=seed,
         )
+        n_starts = max(1, min(int(num_starts), 8))
+        seed_schedule = [int(prep["seed"]) + 101 * s_i for s_i in range(n_starts)]
         rec_p = Path(prep["receptor_pdbqt"])
         cfg_p = Path(prep["config_path"])
         input_files = [rec_p, cfg_p]
@@ -479,12 +551,19 @@ class VinaEngine(BaseDockingEngine):
             offset = 3
 
         cmd_lines: list[str] = []
+        parent_map: dict[str, str] = {}
+        start_tag_map: dict[str, str] = {}
         for idx, lig in enumerate(prep["ligands"]):
             lig_staged = shlex.quote(planned[offset + idx][1])
-            out_rel = shlex.quote(f"outputs/{lig['ligand_id']}_vina_out.pdbqt")
-            cmd_lines.append(
-                f"vina --config {cfg_staged} --receptor {rec_staged}{flex_flag} --ligand {lig_staged} --out {out_rel}"
-            )
+            parent_map[lig["ligand_id"]] = lig["parent_id"]
+            for start_i, run_seed in enumerate(seed_schedule, start=1):
+                tag = f"{lig['ligand_id']}_s{start_i}" if n_starts > 1 else lig["ligand_id"]
+                start_tag_map[tag] = lig["ligand_id"]
+                parent_map[tag] = lig["parent_id"]
+                out_rel = shlex.quote(f"outputs/{tag}_vina_out.pdbqt")
+                cmd_lines.append(
+                    f"vina --config {cfg_staged} --seed {run_seed} --receptor {rec_staged}{flex_flag} --ligand {lig_staged} --out {out_rel}"
+                )
 
         backend = ComputeBackend(mode="remote_bundle", slurm_partition=slurm_partition, gpus=0)
         return backend.build_remote_bundle(
@@ -493,15 +572,64 @@ class VinaEngine(BaseDockingEngine):
             job_name="figdock_vina",
             input_files=input_files,
             command_lines=cmd_lines,
-            metadata={"scoring": scoring, "box_center": prep["box_center"], "box_size": prep["box_size"], "seed": seed},
+            metadata={
+                "scoring": scoring,
+                "box_center": prep["box_center"],
+                "box_size": prep["box_size"],
+                "seed": seed,
+                "num_modes": prep["num_modes"],
+                "num_starts": n_starts,
+                "seed_schedule": seed_schedule,
+                "parent_map": parent_map,
+                "start_tag_map": start_tag_map,
+            },
         )
 
     def parse_outputs(self, output_dir: Path, **kwargs: Any) -> list[PoseResult]:
         safe_dir = validate_safe_path(output_dir, must_exist=True, allow_dir=True)
         scoring = str(kwargs.get("scoring") or "vina")
-        poses: list[PoseResult] = []
+        extract_dir_arg = kwargs.get("extract_dir")
+        out_root = validate_safe_path(extract_dir_arg, allow_dir=True) if extract_dir_arg else safe_dir
+        out_root.mkdir(parents=True, exist_ok=True)
+
+        parent_map: dict[str, str] = dict(kwargs.get("parent_map") or {})
+        start_tag_map: dict[str, str] = dict(kwargs.get("start_tag_map") or {})
+        num_starts = int(kwargs.get("num_starts") or 1)
+        num_modes = int(kwargs.get("num_modes") or 9)
+        for cand_m in (safe_dir.parent / "bundle_manifest.json", safe_dir / "bundle_manifest.json"):
+            if cand_m.exists():
+                try:
+                    meta = json.loads(cand_m.read_text(encoding="utf-8")).get("metadata") or {}
+                    num_starts = max(num_starts, int(meta.get("num_starts") or 1))
+                    num_modes = int(meta.get("num_modes") or num_modes)
+                    for k, v in (meta.get("parent_map") or {}).items():
+                        parent_map.setdefault(str(k), str(v))
+                    for k, v in (meta.get("start_tag_map") or {}).items():
+                        start_tag_map.setdefault(str(k), str(v))
+                except Exception:
+                    pass
+
+        by_base_lig: dict[str, list[PoseResult]] = {}
         for pdbqt_file in sorted(safe_dir.glob("*_vina_out.pdbqt")):
-            lid = pdbqt_file.name.removesuffix("_vina_out.pdbqt")
-            out_sdf = safe_dir / f"{lid}_vina_poses.sdf"
-            poses.extend(pdbqt_poses_to_sdf(pdbqt_file, out_sdf, ligand_id=lid, parent_id=infer_parent_id(lid), scoring=scoring))
+            tag = pdbqt_file.name.removesuffix("_vina_out.pdbqt")
+            base_lid = start_tag_map.get(tag) or (re.sub(r"_s\d+$", "", tag) if num_starts > 1 else tag)
+            explicit_pid = parent_map.get(tag) or parent_map.get(base_lid)
+            resolved_pid = infer_parent_id(base_lid, explicit_parent_id=explicit_pid)
+            out_sdf = out_root / f"{tag}_vina_poses.sdf"
+            parsed_start = pdbqt_poses_to_sdf(
+                pdbqt_file,
+                out_sdf,
+                ligand_id=tag,
+                parent_id=resolved_pid,
+                scoring=scoring,
+            )
+            by_base_lig.setdefault(base_lid, []).extend(parsed_start)
+
+        poses: list[PoseResult] = []
+        keep_n = max(num_modes, num_starts * 3)
+        for _base_lid, grp in by_base_lig.items():
+            if num_starts > 1:
+                poses.extend(_merge_multistart_poses(grp, keep_n=keep_n, rmsd_cutoff_a=0.5))
+            else:
+                poses.extend(grp)
         return poses

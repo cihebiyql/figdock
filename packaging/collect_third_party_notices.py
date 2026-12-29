@@ -607,7 +607,28 @@ def audit_python_dependencies(
                 }
             )
 
+    # 1b. Fail-closed check: any declared package NOT installed AND NOT in verified policy/static registry MUST NOT silently pass!
+    static_known_green_or_yellow = {
+        "boltz", "chai-lab", "vina", "openmm", "mdanalysis", "openfe", "gufe", "kartograf",
+        "hydride", "pdb2pqr", "propka", "biotraj", "gemmi", "meeko", "rdkit", "dimorphite-dl",
+        "posebusters", "numpy", "scipy", "pandas", "networkx", "pydantic", "pyyaml",
+        "fastapi", "uvicorn", "python-multipart", "typer", "rich", "mcp", "httpx",
+        "pytest", "ruff", "mypy", "build", "twine",
+    }
     by_norm = {d["norm"]: d for d in dist_records}
+    for scope, req in all_declared:
+        norm = normalize_pkg_name(req.name)
+        if norm in blocked:
+            continue
+        if norm not in by_norm and norm not in static_known_green_or_yellow and norm not in approved_yellow:
+            report.violations.append(
+                Violation(
+                    "PYTHON-DECL",
+                    "UNVERIFIED-DECLARED-PKG",
+                    f"{req.name} ({scope})",
+                    "Declared package is neither installed for metadata inspection nor in verified OSI compliance registry (fail-closed).",
+                )
+            )
 
     runtime_closure: set[str] = set()
     queue = [normalize_pkg_name(r.name) for r in runtime_reqs]
@@ -919,7 +940,7 @@ def _build_blocked_import_regex(policy: dict[str, Any]) -> re.Pattern[str]:
     return re.compile(
         rf"(?:^\s*(?:import|from)\s+({escaped})(?:[_\w]*)\b"
         rf"|from\s+['\"]({escaped})(?:[-_/\w]*)['\"]"
-        rf"|require\(\s*['\"]({escaped})(?:[-_/\w]*)['\"]\s*\)"
+        rf"|(?:require|import|__import__)\(\s*['\"]({escaped})(?:[-_/\w]*)['\"]\s*\)"
         rf"|(?:import_module|find_spec)\(\s*['\"]({escaped})(?:[._\w]*)['\"])",
         flags=re.MULTILINE | re.IGNORECASE,
     )
@@ -933,9 +954,18 @@ _FORBIDDEN_BINARY_NAME_RE = re.compile(
     r"(?:^|[-_/\\])(gnina|smina|openbabel|libopenbabel|obabel|babel|obconformer|obprop|obchiral)(?:[\d._-]|$)",
     flags=re.IGNORECASE,
 )
-_BINARY_EXTS = {".exe", ".dll", ".so", ".dylib", ".bin", ".appimage"}
+_BINARY_EXTS = {".exe", ".dll", ".so", ".dylib", ".bin", ".appimage", ".wasm", ".a", ".lib"}
 _VERSIONED_SO_RE = re.compile(r"\.so(?:\.\d+)+$", flags=re.IGNORECASE)
-_EXEC_MAGIC_PREFIXES = (b"MZ", b"\x7fELF", b"\xca\xfe\xba\xbe", b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xce")
+_EXEC_MAGIC_PREFIXES = (
+    b"MZ",
+    b"\x7fELF",
+    b"\x00asm",          # WebAssembly binary
+    b"\xca\xfe\xba\xbe",  # Mach-O universal / Java class
+    b"\xfe\xed\xfa\xce",  # Mach-O 32-bit BE
+    b"\xce\xfa\xed\xfe",  # Mach-O 32-bit LE
+    b"\xfe\xed\xfa\xcf",  # Mach-O 64-bit BE
+    b"\xcf\xfa\xed\xfe",  # Mach-O 64-bit LE
+)
 _TEXT_SAFE_EXTS = {".py", ".ts", ".tsx", ".js", ".jsx", ".json", ".yaml", ".yml", ".sql", ".md", ".txt", ".toml", ".cfg", ".cif", ".pdb", ".sdf", ".csv", ".tsv", ".svg", ".html", ".css"}
 
 
@@ -967,34 +997,45 @@ def _strip_scoped_allowed_lines(text: str, rel_posix: str, rule_id: str) -> str:
     return "\n".join(ln for ln in text.splitlines() if marker not in ln)
 
 
+_ARCHIVE_SUFFIXES = (".whl", ".zip", ".tar.gz", ".tgz", ".tar", ".tar.bz2", ".tar.xz")
+
+
 def audit_distribution_archives(dist_dir: Path, report: AuditReport) -> None:
-    """Inspect built wheels (.whl) and sdists (.tar.gz) for any bundled GPL binaries (name + magic bytes)."""
+    """Inspect archives (.whl/.zip/.tar*) for bundled GPL binaries (name + magic bytes); FAIL CLOSED on corrupt archives."""
     if not dist_dir.exists():
         return
     for arc in sorted(dist_dir.iterdir()):
         if not arc.is_file():
             continue
+        low_name = arc.name.lower()
+        if not any(low_name.endswith(s) for s in _ARCHIVE_SUFFIXES):
+            continue
         entries: list[tuple[str, bytes]] = []
         try:
-            if arc.suffix.lower() == ".whl":
+            if low_name.endswith((".whl", ".zip")):
                 with zipfile.ZipFile(arc) as zf:
                     for info in zf.infolist():
                         if info.is_dir():
                             continue
-                        head = zf.open(info, "r").read(4) if _FORBIDDEN_BINARY_NAME_RE.search(Path(info.filename).name) else b""
+                        head = zf.open(info, "r").read(4)
                         entries.append((info.filename, head))
-            elif arc.name.lower().endswith((".tar.gz", ".tgz")):
-                with tarfile.open(arc, "r:gz") as tf:
+            else:
+                with tarfile.open(arc, "r:*") as tf:
                     for ti in tf.getmembers():
                         if not ti.isfile():
                             continue
-                        head = b""
-                        if _FORBIDDEN_BINARY_NAME_RE.search(Path(ti.name).name):
-                            fh = tf.extractfile(ti)
-                            if fh is not None:
-                                head = fh.read(4)
+                        fh = tf.extractfile(ti)
+                        head = fh.read(4) if fh is not None else b""
                         entries.append((ti.name, head))
-        except Exception:
+        except Exception as exc:
+            report.violations.append(
+                Violation(
+                    "BINARY-IP",
+                    "CORRUPT-ARCHIVE",
+                    arc.name,
+                    f"Archive could not be opened/audited (fail-closed): {exc}",
+                )
+            )
             continue
         for member, head in entries:
             base = Path(member).name
@@ -1051,6 +1092,18 @@ def audit_source_tree(
                         rel,
                         f"Forbidden GPL-linked binary `{fpath.name}` must never be bundled anywhere in repository/wheel.",
                     )
+                )
+
+    # 0b. Scan static_ui JS bundles for forbidden dynamic import() / require() of blocked packages
+    static_ui_dir = (repo_root or Path(".")) / "src" / "figdock" / "static_ui"
+    if static_ui_dir.exists():
+        for js_file in sorted(static_ui_dir.rglob("*.js")):
+            txt = js_file.read_text(encoding="utf-8", errors="replace")
+            for m in import_re.finditer(txt):
+                pkg_hit = next((g for g in m.groups() if g), "unknown")
+                rel_js = str(js_file.relative_to(repo_root)) if repo_root and repo_root in js_file.parents else str(js_file)
+                report.violations.append(
+                    Violation("SOURCE-IP", "BLOCKED-IMPORT", rel_js, f"Forbidden import of blocked package `{pkg_hit}` in built static_ui.")
                 )
 
     for root_dir in dirs:

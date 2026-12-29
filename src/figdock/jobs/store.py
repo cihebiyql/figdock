@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-JobStatus = Literal["queued", "running", "done", "failed", "canceled", "exported_remote"]
+JobStatus = Literal["queued", "running", "done", "failed", "canceled", "interrupted", "exported_remote"]
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -114,12 +114,12 @@ class JobStore:
             conn = self._connect()
             with conn:
                 conn.executescript(_SCHEMA_SQL)
-                # Reconcile any orphaned jobs left queued/running from a previous crashed/stopped process
+                # Mark orphaned jobs from a previous restart as `interrupted` (resumable via params + input_sha256!)
                 conn.execute(
                     """
                     UPDATE jobs
-                    SET status = 'failed',
-                        error_message = 'Interrupted by previous server restart; resubmit job to resume.',
+                    SET status = 'interrupted',
+                        error_message = 'Interrupted by server restart; parameters and input_sha256 preserved for resume.',
                         updated_at = ?
                     WHERE status IN ('queued', 'running')
                     """,
@@ -211,6 +211,16 @@ class JobStore:
                 ).fetchall()
             return [self._row_to_record(r) for r in rows]
 
+    def list_resumable_jobs(self, limit: int = 50) -> list[JobRecord]:
+        """Return jobs interrupted by restart whose saved params & SHA-256 fingerprint allow deterministic replay."""
+        return self.list_jobs(limit=limit, status="interrupted")
+
+    def has_active_jobs(self) -> bool:
+        """Return True if any job in this store is currently queued or running."""
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT COUNT(1) AS cnt FROM jobs WHERE status IN ('queued', 'running')").fetchone()
+            return bool(row and int(row["cnt"]) > 0)
+
     def update_job(
         self,
         job_id: str,
@@ -221,11 +231,15 @@ class JobStore:
         error_message: str | None = None,
         append_log: str | None = None,
         output_dir: str | None = None,
+        respect_canceled: bool = False,
     ) -> JobRecord | None:
         with self._lock, self._connect() as conn:
-            existing = conn.execute("SELECT log_tail FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+            existing = conn.execute("SELECT status, log_tail FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
             if existing is None:
                 return None
+            # Atomic cancel-vs-done race guard: NEVER overwrite `canceled` with `done`/`running`!
+            if respect_canceled and str(existing["status"]) == "canceled" and status != "canceled":
+                return self.get_job(job_id)
             sets: list[str] = ["updated_at = ?"]
             vals: list[Any] = [_utc_now()]
             if status is not None:
@@ -249,7 +263,8 @@ class JobStore:
                 sets.append("output_dir = ?")
                 vals.append(output_dir)
             vals.append(job_id)
-            conn.execute(f"UPDATE jobs SET {', '.join(sets)} WHERE job_id = ?", tuple(vals))
+            where_clause = "WHERE job_id = ? AND status != 'canceled'" if (respect_canceled and status != "canceled") else "WHERE job_id = ?"
+            conn.execute(f"UPDATE jobs SET {', '.join(sets)} {where_clause}", tuple(vals))
         return self.get_job(job_id)
 
     def cancel_job(self, job_id: str) -> JobRecord | None:
@@ -301,7 +316,13 @@ class JobStore:
             try:
                 if self.is_canceled(job_id):
                     return
-                self.update_job(job_id, status="running", progress=1.0, append_log=f"[start] {job_type} via {engine_name}")
+                self.update_job(
+                    job_id,
+                    status="running",
+                    progress=1.0,
+                    append_log=f"[start] {job_type} via {engine_name}",
+                    respect_canceled=True,
+                )
                 out = fn(job_id, _progress, lambda: self.is_canceled(job_id))
                 if self.is_canceled(job_id):
                     self.update_job(job_id, status="canceled", append_log="[canceled] Stopped cleanly.")
@@ -313,6 +334,7 @@ class JobStore:
                     progress=100.0,
                     result=out,
                     append_log=f"[complete] status={final_status}",
+                    respect_canceled=True,
                 )
             except InterruptedError:
                 self.update_job(job_id, status="canceled", append_log="[canceled] Subprocess terminated cleanly.")
@@ -323,6 +345,7 @@ class JobStore:
                     status="failed",
                     error_message=str(exc),
                     append_log=f"[error] {exc}\n{tb}",
+                    respect_canceled=True,
                 )
             finally:
                 with self._lock:

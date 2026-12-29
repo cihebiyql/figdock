@@ -203,6 +203,62 @@ def test_gate_blocks_source_imports_patent_and_gpl_binary_bundling(tmp_path: Pat
     assert any("evil-0.1.0-py3-none-any.whl:figdock/obabel.exe" in t for t in bin_targets)
 
 
+def test_codex_p0_3_unverified_declared_dynamic_import_wasm_zip_tar_and_corrupt_archive(tmp_path: Path) -> None:
+    gate = _load_gate_module()
+    policy = gate.load_policy(POLICY_FILE)
+
+    # 1. Fail closed on undeclared/unverified package absent from installed dists
+    rep_decl = gate.AuditReport()
+    gate.audit_python_dependencies(
+        policy=policy,
+        report=rep_decl,
+        synthetic_requirements=["optional-evil>=1.0"],
+        synthetic_dists=[],
+    )
+    assert not rep_decl.ok
+    assert any(v.code == "UNVERIFIED-DECLARED-PKG" for v in rep_decl.violations)
+
+    # 2. Catch JS dynamic `await import('openbabel')`, Python `__import__('molscrub')`, static_ui dynamic import,
+    #    WASM magic in .tar, .zip binary, and corrupt .whl fail-closed!
+    src = tmp_path / "src"
+    static_ui = tmp_path / "src" / "figdock" / "static_ui"
+    dist_d = tmp_path / "dist"
+    for d in (src, static_ui, dist_d):
+        d.mkdir(parents=True, exist_ok=True)
+
+    (src / "dyn.ts").write_text("async function f() { return await import('openbabel'); }\n", encoding="utf-8")
+    (src / "dyn.py").write_text("m = __import__('molscrub')\n", encoding="utf-8")
+    (static_ui / "bundle.js").write_text("const x = import('openbabel');\n", encoding="utf-8")
+
+    import io
+    import tarfile
+    import zipfile
+
+    with zipfile.ZipFile(dist_d / "sneaky.zip", "w") as zf:
+        zf.writestr("bin/obabel.exe", b"MZ_FAKE")
+    with tarfile.open(dist_d / "sneaky.tar", "w") as tf:
+        payload = b"\x00asm\x01\x00\x00\x00"
+        ti = tarfile.TarInfo("smina.wasm")
+        ti.size = len(payload)
+        tf.addfile(ti, io.BytesIO(payload))
+    (dist_d / "corrupt.whl").write_bytes(b"NOT_A_VALID_ZIP_ARCHIVE")
+
+    rep_src = gate.AuditReport()
+    gate.audit_source_tree(src, rep_src, policy=policy, repo_root=tmp_path, binary_scan_root=tmp_path)
+    gate.audit_distribution_archives(dist_d, rep_src)
+    assert not rep_src.ok
+    codes = {v.code for v in rep_src.violations}
+    assert "BLOCKED-IMPORT" in codes
+    assert "BINARY-NO-GPL-BUNDLING" in codes
+    assert "CORRUPT-ARCHIVE" in codes
+    targets = {v.target.replace("\\", "/") for v in rep_src.violations}
+    assert any("dyn.ts" in t for t in targets)
+    assert any("dyn.py" in t for t in targets)
+    assert any("bundle.js" in t for t in targets)
+    assert any("sneaky.zip:bin/obabel.exe" in t for t in targets)
+    assert any("sneaky.tar:smina.wasm" in t for t in targets)
+
+
 def test_third_party_notices_records_approved_yellow_transitive_packages() -> None:
     notices = (REPO_ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
     for pkg in ("gemmi", "meeko", "propka", "biotraj"):

@@ -30,7 +30,7 @@ import gemmi
 import httpx
 import meeko
 import numpy as np
-from rdkit import Chem, RDLogger
+from rdkit import Chem
 from rdkit.Chem import AllChem
 from scipy.spatial import cKDTree
 
@@ -42,8 +42,6 @@ from figdock.security import (
     sanitize_identifier,
     validate_safe_path,
 )
-
-RDLogger.DisableLog("rdApp.warning")
 
 # Catalytic & structural biological metals protected by default (NEVER silently stripped!)
 PROTECTED_METALS: dict[str, tuple[float, str]] = {
@@ -402,11 +400,431 @@ def _select_bridge_waters(
     return kept
 
 
+def _synthesize_clash_free_water_hs(
+    o_pt: np.ndarray,
+    heavy_coords: np.ndarray | None,
+    polar_coords: np.ndarray | None,
+) -> list[tuple[float, float, float]]:
+    """Orient tetrahedral water hydrogens (r=0.9572 A, 104.5 deg) to avoid heavy-atom clashes & face polar acceptors."""
+    r_oh = 0.9572
+    half_ang = float(np.radians(104.5 / 2.0))
+    cos_h = float(np.cos(half_ang))
+    sin_h = float(np.sin(half_ang))
+
+    phi = (1.0 + np.sqrt(5.0)) / 2.0
+    candidates: list[tuple[np.ndarray, np.ndarray]] = []
+    for k in range(12):
+        z = 1.0 - (2.0 * k + 1.0) / 12.0
+        rad = np.sqrt(max(0.0, 1.0 - z * z))
+        theta = 2.0 * np.pi * k / phi
+        bis = np.array([rad * np.cos(theta), rad * np.sin(theta), z], dtype=float)
+        ref = np.array([1.0, 0.0, 0.0]) if abs(bis[0]) < 0.8 else np.array([0.0, 1.0, 0.0])
+        u = np.cross(bis, ref)
+        u /= max(1e-8, float(np.linalg.norm(u)))
+        v = np.cross(bis, u)
+        for perp in (u, v):
+            h1 = o_pt + r_oh * (cos_h * bis + sin_h * perp)
+            h2 = o_pt + r_oh * (cos_h * bis - sin_h * perp)
+            candidates.append((h1, h2))
+
+    heavy_tree = cKDTree(heavy_coords) if (heavy_coords is not None and len(heavy_coords) > 0) else None
+    polar_tree = cKDTree(polar_coords) if (polar_coords is not None and len(polar_coords) > 0) else None
+
+    best_pair = candidates[0]
+    best_score = -1e9
+    for h1, h2 in candidates:
+        min_heavy = 99.0
+        if heavy_tree is not None:
+            d1, _ = heavy_tree.query(h1, k=1)
+            d2, _ = heavy_tree.query(h2, k=1)
+            min_heavy = min(float(d1), float(d2))
+        clash_penalty = -100.0 * max(0.0, 1.55 - min_heavy)
+        hbond_bonus = 0.0
+        if polar_tree is not None:
+            for hpt in (h1, h2):
+                dp, _ = polar_tree.query(hpt, k=1)
+                if 1.6 <= float(dp) <= 2.6:
+                    hbond_bonus += 2.6 - float(dp)
+        score = clash_penalty + hbond_bonus + 0.05 * min(min_heavy, 4.0)
+        if score > best_score:
+            best_score = score
+            best_pair = (h1, h2)
+    return [
+        (float(best_pair[0][0]), float(best_pair[0][1]), float(best_pair[0][2])),
+        (float(best_pair[1][0]), float(best_pair[1][1]), float(best_pair[1][2])),
+    ]
+
+
+# Expected metal coordination geometry baselines (Harding 2004 / CheckMyMetal literature standards; zero PDB ID hardcoding)
+# Format: element_upper -> (ideal_min_a, ideal_max_a, clash_min_a, cutoff_a, min_apo_cn, max_cn)
+# Notice `cutoff_a >= ideal_max_a + 0.25` for all 8 elements so `LONG_METAL_BONDS` (`> ideal_max + 0.15`) is reachable for every metal.
+_METAL_COORD_SPECS: dict[str, tuple[float, float, float, float, int, int]] = {
+    "ZN": (1.90, 2.35, 1.65, 2.65, 3, 6),
+    "FE": (1.90, 2.45, 1.65, 2.75, 4, 6),
+    "MG": (1.95, 2.35, 1.70, 2.65, 3, 6),
+    "CA": (2.20, 2.70, 1.95, 2.95, 4, 8),
+    "MN": (2.00, 2.45, 1.75, 2.75, 4, 6),
+    "CU": (1.85, 2.35, 1.65, 2.65, 2, 5),
+    "NI": (1.90, 2.40, 1.65, 2.70, 4, 6),
+    "CO": (1.90, 2.40, 1.65, 2.70, 4, 6),
+}
+
+
+def _bond_angle_deg(p1: np.ndarray, center: np.ndarray, p2: np.ndarray) -> float:
+    v1 = p1 - center
+    v2 = p2 - center
+    n1 = float(np.linalg.norm(v1))
+    n2 = float(np.linalg.norm(v2))
+    if n1 < 1e-6 or n2 < 1e-6:
+        return 0.0
+    cos_val = float(np.clip(np.dot(v1, v2) / (n1 * n2), -1.0, 1.0))
+    return float(np.degrees(np.arccos(cos_val)))
+
+
+def _classify_metal_geometry(
+    element: str,
+    cn: int,
+    angles_deg: list[float],
+) -> tuple[str, float | None]:
+    """Classify coordination geometry from coordination number and sorted L-M-L angles (τ4 for CN=4, τ5 for CN=5)."""
+    if cn == 0:
+        return "uncoordinated", None
+    if cn == 1:
+        return "monodentate_under_coordinated", None
+    if cn == 2:
+        ang = angles_deg[0] if angles_deg else 0.0
+        return ("linear" if ang >= 150.0 else "bent_under_coordinated"), None
+    if cn == 3:
+        mean_ang = float(np.mean(angles_deg)) if angles_deg else 0.0
+        if element == "ZN" and 95.0 <= mean_ang <= 114.5:
+            return "open_tetrahedral_active_site", None
+        return ("trigonal_planar" if mean_ang >= 115.0 else "trigonal_pyramidal"), None
+    if cn == 4:
+        # Yang-Powell-Houser τ4 = (360 - (alpha + beta)) / 141; 1.0 = ideal tetrahedral, 0.0 = ideal square planar
+        s_ang = sorted(angles_deg, reverse=True)
+        alpha, beta = (s_ang[0], s_ang[1]) if len(s_ang) >= 2 else (109.5, 109.5)
+        tau4 = round(max(0.0, min(1.0, (360.0 - (alpha + beta)) / 141.0)), 3)
+        if tau4 >= 0.65:
+            return "tetrahedral", tau4
+        if tau4 <= 0.30:
+            return "square_planar", tau4
+        return "seesaw_or_distorted_4coord", tau4
+    if cn == 5:
+        # Addison τ5 = (beta - alpha) / 60; 0.0 = ideal square pyramidal (e.g. deoxy-heme), 1.0 = trigonal bipyramidal
+        s_ang = sorted(angles_deg, reverse=True)
+        beta, alpha = (s_ang[0], s_ang[1]) if len(s_ang) >= 2 else (170.0, 165.0)
+        tau5 = round(max(0.0, min(1.0, (beta - alpha) / 60.0)), 3)
+        return ("trigonal_bipyramidal" if tau5 >= 0.50 else "square_pyramidal"), tau5
+    if cn == 6:
+        trans_cnt = sum(1 for a in angles_deg if a >= 150.0)
+        return ("octahedral" if trans_cnt >= 3 else "distorted_octahedral"), None
+    if cn >= 7:
+        return ("high_coord_calcium_like" if element == "CA" else "over_coordinated"), None
+    return "irregular", None
+
+
+def audit_metal_coordination(
+    structure: gemmi.Structure | str | Path,
+) -> dict[str, Any]:
+    """General-purpose metalloenzyme coordination geometry QC for ZN/FE/MG/CA/MN/CU/NI/CO (zero PDB ID hardcoding).
+
+    Validates paths, resolves alternate conformations cleanly on a cloned copy, computes coordination number (CN),
+    exact donor bond lengths (A), L-M-L angles (deg), τ4/τ5 geometry classification, and flags short clashes,
+    detached/uncoordinated ions, under/over-coordination, or severe bond/angle distortions.
+    """
+    if isinstance(structure, (str, Path)):
+        safe_st = validate_safe_path(structure, must_exist=True, allowed_suffixes={".cif", ".mmcif", ".pdb"})
+        st = gemmi.read_structure(str(safe_st))
+    else:
+        st = structure.clone()
+    if len(st) == 0:
+        return {
+            "metal_center_count": 0,
+            "red_alert_count": 0,
+            "amber_alert_count": 0,
+            "all_ok": True,
+            "centers": [],
+        }
+
+    model = st[0]
+    _resolve_altlocs_inplace(model)
+    metal_atoms: list[dict[str, Any]] = []
+    donor_atoms: list[dict[str, Any]] = []
+
+    for chain in model:
+        for res in chain:
+            rname = res.name.upper()
+            rid = _fmt_res(chain.name, int(res.seqid.num), res.seqid.icode)
+            for atom in res:
+                el = atom.element.name.upper()
+                pt = np.array([float(atom.pos.x), float(atom.pos.y), float(atom.pos.z)], dtype=float)
+                if el in _METAL_COORD_SPECS:
+                    metal_atoms.append(
+                        {
+                            "metal_id": f"{rid}:{rname}:{atom.name.strip()}",
+                            "res_id": rid,
+                            "chain": chain.name,
+                            "resname": rname,
+                            "atom_name": atom.name.strip(),
+                            "element": el,
+                            "pt": pt,
+                            "in_cofactor": rname in PROTECTED_COFACTORS,
+                        }
+                    )
+                elif el in ("N", "O", "S", "SE"):
+                    donor_atoms.append(
+                        {
+                            "res_id": rid,
+                            "chain": chain.name,
+                            "resname": rname,
+                            "atom_name": atom.name.strip(),
+                            "element": el,
+                            "is_water": bool(res.is_water() or rname in ("HOH", "WAT")),
+                            "pt": pt,
+                        }
+                    )
+
+    if not metal_atoms:
+        return {
+            "metal_center_count": 0,
+            "red_alert_count": 0,
+            "amber_alert_count": 0,
+            "all_ok": True,
+            "centers": [],
+        }
+
+    donor_pts = np.asarray([d["pt"] for d in donor_atoms], dtype=float) if donor_atoms else np.zeros((0, 3))
+    donor_tree = cKDTree(donor_pts) if len(donor_pts) > 0 else None
+
+    centers: list[dict[str, Any]] = []
+    total_red = 0
+    total_amber = 0
+
+    for m in metal_atoms:
+        el = m["element"]
+        ideal_min, ideal_max, clash_min, cutoff_a, min_apo_cn, max_cn = _METAL_COORD_SPECS[el]
+        mpt = m["pt"]
+        coordinating: list[dict[str, Any]] = []
+        coord_pts: list[np.ndarray] = []
+
+        if donor_tree is not None:
+            cand_idxs = donor_tree.query_ball_point(mpt, r=cutoff_a)
+            for di in cand_idxs:
+                d = donor_atoms[di]
+                dist = float(np.linalg.norm(d["pt"] - mpt))
+                if dist < 0.05:
+                    continue
+                coordinating.append(
+                    {
+                        "res_id": d["res_id"],
+                        "resname": d["resname"],
+                        "atom_name": d["atom_name"],
+                        "element": d["element"],
+                        "is_water": d["is_water"],
+                        "distance_a": round(dist, 3),
+                        "within_ideal_range": ideal_min <= dist <= ideal_max,
+                        "is_clash": dist < clash_min,
+                    }
+                )
+                coord_pts.append(d["pt"])
+
+        # Sort donors by distance
+        order = sorted(range(len(coordinating)), key=lambda i: coordinating[i]["distance_a"])
+        coordinating = [coordinating[i] for i in order]
+        coord_pts = [coord_pts[i] for i in order]
+
+        cn = len(coordinating)
+        angles: list[float] = []
+        inter_res_min_angle: float | None = None
+        for i in range(cn):
+            for j in range(i + 1, cn):
+                ang = _bond_angle_deg(coord_pts[i], mpt, coord_pts[j])
+                angles.append(round(ang, 1))
+                # Track non-bidentate separate-residue minimum angle (bidentate Asp/Glu OD1-OD2 naturally sits at ~55-65 deg)
+                if coordinating[i]["res_id"] != coordinating[j]["res_id"] and (
+                    inter_res_min_angle is None or ang < inter_res_min_angle
+                ):
+                    inter_res_min_angle = ang
+
+        geom_label, tau_param = _classify_metal_geometry(el, cn, angles)
+        dists = [c["distance_a"] for c in coordinating]
+
+        alerts: list[dict[str, str]] = []
+        if cn == 0:
+            alerts.append(
+                {
+                    "code": "MISSING_COORDINATION",
+                    "severity": "RED",
+                    "message": f"Metal {m['metal_id']} has 0 polar donors within {cutoff_a:.2f} A (detached or misplaced ion).",
+                }
+            )
+        else:
+            clashes = [c for c in coordinating if c["is_clash"]]
+            if clashes:
+                worst = clashes[0]
+                alerts.append(
+                    {
+                        "code": "SHORT_METAL_BOND_CLASH",
+                        "severity": "RED",
+                        "message": (
+                            f"Abnormally short {el}-{worst['element']} contact ({worst['distance_a']:.2f} A < {clash_min:.2f} A) "
+                            f"with {worst['resname']} {worst['res_id']}:{worst['atom_name']}."
+                        ),
+                    }
+                )
+            if cn < min_apo_cn:
+                alerts.append(
+                    {
+                        "code": "UNDER_COORDINATED",
+                        "severity": "AMBER",
+                        "message": f"Metal {m['metal_id']} has CN={cn} (< expected apo minimum {min_apo_cn} for {el}); verify missing waters/sidechains.",
+                    }
+                )
+            elif cn > max_cn:
+                alerts.append(
+                    {
+                        "code": "OVER_COORDINATED",
+                        "severity": "AMBER",
+                        "message": f"Metal {m['metal_id']} has CN={cn} (> typical maximum {max_cn} for {el}); check crowded site or altlocs.",
+                    }
+                )
+            if inter_res_min_angle is not None and inter_res_min_angle < 62.0:
+                alerts.append(
+                    {
+                        "code": "GEOMETRY_ANGLE_DISTORTION",
+                        "severity": "AMBER",
+                        "message": f"Tight inter-residue L-M-L angle ({inter_res_min_angle:.1f} deg < 62 deg) around {m['metal_id']}.",
+                    }
+                )
+            long_outliers = [c for c in coordinating if c["distance_a"] > ideal_max + 0.15]
+            if long_outliers and not any(c["within_ideal_range"] for c in coordinating):
+                alerts.append(
+                    {
+                        "code": "LONG_METAL_BONDS",
+                        "severity": "AMBER",
+                        "message": f"No donors lie within ideal {el} bond range [{ideal_min:.2f}, {ideal_max:.2f}] A (min={min(dists):.2f} A).",
+                    }
+                )
+
+        n_red = sum(1 for a in alerts if a["severity"] == "RED")
+        n_amb = sum(1 for a in alerts if a["severity"] == "AMBER")
+        total_red += n_red
+        total_amber += n_amb
+        status = "RED" if n_red > 0 else ("AMBER" if n_amb > 0 else "PASS")
+
+        centers.append(
+            {
+                "metal_id": m["metal_id"],
+                "res_id": m["res_id"],
+                "resname": m["resname"],
+                "element": el,
+                "in_cofactor": m["in_cofactor"],
+                "coordination_number": cn,
+                "geometry": geom_label,
+                "tau_parameter": tau_param,
+                "ideal_bond_range_a": [ideal_min, ideal_max],
+                "min_distance_a": round(min(dists), 3) if dists else None,
+                "mean_distance_a": round(float(np.mean(dists)), 3) if dists else None,
+                "max_distance_a": round(max(dists), 3) if dists else None,
+                "lml_angles_deg": angles,
+                "donors": coordinating,
+                "status": status,
+                "alerts": alerts,
+            }
+        )
+
+    return {
+        "metal_center_count": len(centers),
+        "red_alert_count": total_red,
+        "amber_alert_count": total_amber,
+        "all_ok": total_red == 0 and total_amber == 0,
+        "centers": centers,
+    }
+
+
+def _detect_metal_coordinated_overrides(
+    poly_model: gemmi.Model,
+    preserved_hets: list[tuple[str, gemmi.Residue, str]],
+    cutoff_a: float = 2.8,
+) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """Detect HIS/CYS residues coordinating preserved catalytic metals (Zn2+, HEM-Fe, Ca2+) and lock physiological states."""
+    metal_pts: list[tuple[np.ndarray, str]] = []
+    for _ch, hres, kind in preserved_hets:
+        if kind == "metal":
+            for a in hres:
+                metal_pts.append((np.array([float(a.pos.x), float(a.pos.y), float(a.pos.z)], dtype=float), hres.name.upper()))
+        elif kind == "cofactor":
+            for a in hres:
+                if a.element.name.upper() in PROTECTED_METALS:
+                    metal_pts.append((np.array([float(a.pos.x), float(a.pos.y), float(a.pos.z)], dtype=float), f"{hres.name.upper()}:{a.element.name.upper()}"))
+
+    if not metal_pts:
+        return {}, []
+
+    auto_overrides: dict[str, str] = {}
+    lock_records: list[dict[str, Any]] = []
+    for chain in poly_model:
+        for res in chain:
+            rn = res.name.upper()
+            if rn not in ("HIS", "HID", "HIE", "HIP", "CYS", "CYM"):
+                continue
+            rid = _fmt_res(chain.name, int(res.seqid.num), res.seqid.icode)
+            if rn in ("HIS", "HID", "HIE", "HIP"):
+                nd1 = res.find_atom("ND1", "*")
+                ne2 = res.find_atom("NE2", "*")
+                best_hit: tuple[float, str, str] | None = None
+                for aname, atom in (("ND1", nd1), ("NE2", ne2)):
+                    if atom is None:
+                        continue
+                    apt = np.array([float(atom.pos.x), float(atom.pos.y), float(atom.pos.z)], dtype=float)
+                    for mpt, mlbl in metal_pts:
+                        dist = float(np.linalg.norm(apt - mpt))
+                        if dist <= cutoff_a and (best_hit is None or dist < best_hit[0]):
+                            best_hit = (dist, aname, mlbl)
+                if best_hit is not None:
+                    dist, coord_atom, mlbl = best_hit
+                    # Deprotonate the metal-binding lone-pair nitrogen: ND1->metal locks HIE; NE2->metal locks HID!
+                    locked = "HIE" if coord_atom == "ND1" else "HID"
+                    auto_overrides[rid] = locked
+                    lock_records.append(
+                        {
+                            "res_id": rid,
+                            "resname": rn,
+                            "coordinating_atom": coord_atom,
+                            "metal": mlbl,
+                            "distance_a": round(dist, 2),
+                            "locked_state": locked,
+                        }
+                    )
+            elif rn in ("CYS", "CYM"):
+                sg = res.find_atom("SG", "*")
+                if sg is not None:
+                    apt = np.array([float(sg.pos.x), float(sg.pos.y), float(sg.pos.z)], dtype=float)
+                    for mpt, mlbl in metal_pts:
+                        dist = float(np.linalg.norm(apt - mpt))
+                        if dist <= cutoff_a:
+                            auto_overrides[rid] = "CYM"
+                            lock_records.append(
+                                {
+                                    "res_id": rid,
+                                    "resname": rn,
+                                    "coordinating_atom": "SG",
+                                    "metal": mlbl,
+                                    "distance_a": round(dist, 2),
+                                    "locked_state": "CYM",
+                                }
+                            )
+                            break
+    return auto_overrides, lock_records
+
+
 def _het_residues_to_pdbqt_block(
     het_items: list[tuple[str, gemmi.Residue, str]],
     start_serial: int,
     cif_bonds_map: dict[str, list[tuple[str, str, str]]] | None = None,
     cif_charges_map: dict[str, dict[str, int]] | None = None,
+    env_heavy_coords: np.ndarray | None = None,
+    env_polar_coords: np.ndarray | None = None,
 ) -> tuple[str, list[str]]:
     """Compile preserved catalytic metals, cofactors, and bridging waters into valid AutoDock4 PDBQT HETATM lines."""
     lines: list[str] = []
@@ -445,14 +863,10 @@ def _het_residues_to_pdbqt_block(
                         )
                         serial += 1
                 else:
-                    # Synthesize ideal tetrahedral water H positions (r=0.9572 A, H-O-H=104.5 deg) so bridging waters act as true H-bond donors!
-                    ox, oy, oz = float(o_atom.pos.x), float(o_atom.pos.y), float(o_atom.pos.z)
-                    half_ang = np.radians(104.5 / 2.0)
-                    r_oh = 0.9572
-                    for hi, sgn in enumerate((1.0, -1.0), start=1):
-                        hx = ox + r_oh * np.cos(half_ang)
-                        hy = oy + sgn * r_oh * np.sin(half_ang)
-                        hz = oz
+                    # Synthesize clash-free tetrahedral water hydrogens oriented toward nearby polar acceptors!
+                    o_pt = np.array([float(o_atom.pos.x), float(o_atom.pos.y), float(o_atom.pos.z)], dtype=float)
+                    h_coords = _synthesize_clash_free_water_hs(o_pt, env_heavy_coords, env_polar_coords)
+                    for hi, (hx, hy, hz) in enumerate(h_coords, start=1):
                         lines.append(
                             f"HETATM{serial:5d} H{hi:<3d} HOH {ch_name[:1]:1s}{seqnum:4d}{icode:1s}   "
                             f"{hx:8.3f}{hy:8.3f}{hz:8.3f}  1.00{o_atom.b_iso:6.2f}    +0.417 HD"
@@ -563,8 +977,8 @@ def _clean_atom_only_pdb(pdb_text: str) -> str:
     return "\n".join(kept) + "\n"
 
 
-def _protonate_with_pdb2pqr(pdb_text: str, ph: float) -> tuple[str, list[str]]:
-    """Run real PDB2PQR>=3.0.0 + PROPKA titration at target pH."""
+def _protonate_with_pdb2pqr(pdb_text: str, ph: float, *, disable_hbond_flip: bool = False) -> tuple[str, list[str]]:
+    """Run real PDB2PQR>=3.0.0 + PROPKA titration at target pH (`disable_hbond_flip` prevents His flips around catalytic metals)."""
     import pdb2pqr
 
     warnings: list[str] = []
@@ -578,6 +992,9 @@ def _protonate_with_pdb2pqr(pdb_text: str, ph: float) -> tuple[str, list[str]]:
 
         has_propka = importlib.util.find_spec("propka") is not None
         args = ["--ff=AMBER", "--pdb-output", str(out_pdb), "--keep-chain"]
+        if disable_hbond_flip:
+            # Prevent PDB2PQR H-bond optimizer from 180-deg flipping metal-coordinating HIS rings when HETATM metals are separated!
+            args.append("--noopt")
         if has_propka:
             args.extend(["--titration-state-method=propka", f"--with-ph={float(ph):.2f}"])
         args.extend([str(in_pdb), str(out_pqr)])
@@ -844,12 +1261,18 @@ def _try_pdbfixer_repair(pdb_text: str) -> tuple[str, bool, str | None]:
         return pdb_text, False, f"PDBFixer repair skipped ({exc})."
 
 
-def _try_reduce_protonate(reduce_bin: Path, pdb_text: str) -> tuple[str | None, str | None]:
+def _try_reduce_protonate(
+    reduce_bin: Path,
+    pdb_text: str,
+    *,
+    disable_hbond_flip: bool = False,
+) -> tuple[str | None, str | None]:
     """Invoke external MolProbity Reduce (Apache-2.0) binary (`shell=False`) when installed."""
     with tempfile.TemporaryDirectory(prefix="figdock_reduce_") as td:
         in_p = Path(td) / "in.pdb"
         in_p.write_text(_clean_atom_only_pdb(pdb_text), encoding="utf-8", newline="\n")
-        proc = run_safe_subprocess([str(reduce_bin), "-BUILD", "-Quiet", str(in_p)], timeout_s=120)
+        argv = [str(reduce_bin), "-NOFLIP" if disable_hbond_flip else "-BUILD", "-Quiet", str(in_p)]
+        proc = run_safe_subprocess(argv, timeout_s=120)
         if proc.returncode in (0, 1) and len(proc.stdout) > 200 and "ATOM" in proc.stdout:
             return proc.stdout, None
         return None, f"Reduce failed (exit {proc.returncode})."
@@ -869,6 +1292,7 @@ def prepare_receptor(
     protonation_method: Literal["auto", "pdb2pqr", "hydride", "reduce"] = "auto",
     protonation_overrides: dict[str, str] | None = None,
     flex_residues: list[str] | None = None,
+    strict_metal_qc: bool = False,
 ) -> dict[str, Any]:
     """Run full PrepWizard-grade receptor cleaning, metal/cofactor protection, pH protonation & Meeko PDBQT export."""
     out_dir = validate_safe_path(output_dir, allow_dir=True)
@@ -1026,8 +1450,15 @@ def prepare_receptor(
 
     diff_removed["waters_count"] = [{"removed_waters": waters_removed_total}]
 
-    # Apply pre-protonation residue overrides, optional PDBFixer heavy-atom repair, then real pH protonation
-    _apply_protonation_overrides(poly_st, protonation_overrides or {})
+    # Automatically protect ALL preserved catalytic metals & metal-bearing cofactors from HIS/ASN/GLN H-bond flips!
+    has_preserved_metal = any(
+        kind == "metal"
+        or (kind == "cofactor" and any(a.element.name.upper() in PROTECTED_METALS for a in hres))
+        for _ch, hres, kind in preserved_hets
+    )
+    metal_auto_ov, metal_lock_records = _detect_metal_coordinated_overrides(poly_model, preserved_hets)
+    effective_overrides = {**metal_auto_ov, **(protonation_overrides or {})}
+    _apply_protonation_overrides(poly_st, effective_overrides)
 
     has_pdb2pqr = importlib.util.find_spec("pdb2pqr") is not None
     has_propka = importlib.util.find_spec("propka") is not None
@@ -1037,6 +1468,11 @@ def prepare_receptor(
 
     poly_pdb_raw = poly_st.make_pdb_string()
     prep_warnings: list[str] = []
+    if has_preserved_metal:
+        prep_warnings.append(
+            "Preserved catalytic/cofactor metal(s) detected: enabled `--noopt`/`-NOFLIP` during protonation to prevent "
+            "metal-coordinating HIS/ASN/GLN ring flips while preserving PROPKA pKa titration."
+        )
 
     pdbfixer_invoked = False
     if has_pdbfixer and lint_report["missing_heavy_residues"]:
@@ -1049,7 +1485,7 @@ def prepare_receptor(
     reduce_invoked = False
 
     if protonation_method == "reduce" and reduce_bin is not None:
-        red_pdb, red_err = _try_reduce_protonate(reduce_bin, poly_pdb_raw)
+        red_pdb, red_err = _try_reduce_protonate(reduce_bin, poly_pdb_raw, disable_hbond_flip=has_preserved_metal)
         if red_pdb is not None:
             protonated_pdb = red_pdb
             active_protonation = "reduce"
@@ -1059,7 +1495,11 @@ def prepare_receptor(
 
     if protonated_pdb is None and protonation_method in ("auto", "pdb2pqr") and has_pdb2pqr:
         try:
-            protonated_pdb, p_warns = _protonate_with_pdb2pqr(poly_pdb_raw, ph=ph)
+            protonated_pdb, p_warns = _protonate_with_pdb2pqr(
+                poly_pdb_raw,
+                ph=ph,
+                disable_hbond_flip=has_preserved_metal,
+            )
             prep_warnings.extend(p_warns)
             active_protonation = "pdb2pqr+propka" if has_propka else "pdb2pqr"
         except Exception as exc:
@@ -1074,7 +1514,7 @@ def prepare_receptor(
             prep_warnings.append(f"Hydride protonation failed ({exc}).")
 
     if protonated_pdb is None and reduce_bin is not None:
-        red_pdb, red_err = _try_reduce_protonate(reduce_bin, poly_pdb_raw)
+        red_pdb, red_err = _try_reduce_protonate(reduce_bin, poly_pdb_raw, disable_hbond_flip=has_preserved_metal)
         if red_pdb is not None:
             protonated_pdb = red_pdb
             active_protonation = "reduce"
@@ -1086,9 +1526,9 @@ def prepare_receptor(
             f"Details: {'; '.join(prep_warnings)}"
         )
 
-    # Re-enforce explicit user overrides AFTER PROPKA/Hydride and honestly report any unadjusted sidechain protons!
+    # Re-enforce explicit user + metal-coordinating overrides AFTER PROPKA/Hydride!
     protonated_pdb, applied_overrides, override_warnings = _enforce_post_protonation_overrides(
-        protonated_pdb, protonation_overrides or {}
+        protonated_pdb, effective_overrides
     )
     prep_warnings.extend(override_warnings)
     protonation_table = _extract_protonation_table(protonated_pdb)
@@ -1110,6 +1550,23 @@ def prepare_receptor(
     clean_cif_path = out_dir / "receptor_clean.cif"
     clean_st.write_pdb(str(clean_pdb_path))
     clean_st.make_mmcif_document().write_file(str(clean_cif_path))
+
+    # General-purpose metalloenzyme coordination geometry QC on the cleaned receptor (zero PDB ID hardcoding)
+    metal_coord_audit = audit_metal_coordination(clean_st)
+    for m_center in metal_coord_audit["centers"]:
+        for al in m_center["alerts"]:
+            prep_warnings.append(f"[Metal QC {al['severity']}] {al['message']}")
+    if strict_metal_qc and metal_coord_audit["red_alert_count"] > 0:
+        red_msgs = [
+            al["message"]
+            for c in metal_coord_audit["centers"]
+            for al in c["alerts"]
+            if al["severity"] == "RED"
+        ]
+        raise ValueError(
+            f"strict_metal_qc=True rejected receptor due to {metal_coord_audit['red_alert_count']} RED metal QC alert(s): "
+            + "; ".join(red_msgs)
+        )
 
     # 4. Compile receptor rigid (+ optional flexible sidechains) PDBQT via unmodified Meeko wheel
     # Normalize AMBER protonation names (HID/HIE/HIP/ASH/GLH/CYM/CYX/LYN) if needed for Meeko templates
@@ -1138,11 +1595,18 @@ def prepare_receptor(
 
     # Append preserved catalytic metals, cofactors, and bridging waters directly to rigid_pdbqt (ZERO silent stripping!)
     atom_lines = [ln for ln in rigid_pdbqt.splitlines() if ln.startswith(("ATOM", "HETATM"))]
+    env_heavy = np.asarray(
+        [[float(a.pos.x), float(a.pos.y), float(a.pos.z)] for c in clean_model for r in c if not r.is_water() for a in r if a.element.name not in ("H", "D")],
+        dtype=float,
+    ) if len(clean_model) > 0 else np.zeros((0, 3))
+    env_polar = np.asarray(polar_prot_pts, dtype=float) if polar_prot_pts else np.zeros((0, 3))
     het_block, het_warns = _het_residues_to_pdbqt_block(
         preserved_hets,
         start_serial=len(atom_lines) + 1,
         cif_bonds_map=cif_bonds_map,
         cif_charges_map=cif_charges_map,
+        env_heavy_coords=env_heavy,
+        env_polar_coords=env_polar,
     )
     prep_warnings.extend(het_warns)
     if het_block:
@@ -1163,6 +1627,8 @@ def prepare_receptor(
         "selected_model": 0,
         "ph": float(ph),
         "protonation_method_used": active_protonation,
+        "metal_coordinated_locks": metal_lock_records,
+        "metal_coordination_audit": metal_coord_audit,
         "applied_protonation_overrides": applied_overrides,
         "altlocs_resolved": altloc_events,
         "struct_lint": lint_report,

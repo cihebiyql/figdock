@@ -15,6 +15,10 @@ interface Props {
   boxSize: [number, number, number];
 }
 
+const MAX_CA_POINTS = 2000;
+const MAX_HET_POINTS = 800;
+const MAX_POSE_POINTS = 400;
+
 export const PocketCanvas3D: React.FC<Props> = ({ data, boxCenter, boxSize }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [rot, setRot] = useState({ rx: 0.35, ry: 0.55 });
@@ -34,13 +38,17 @@ export const PocketCanvas3D: React.FC<Props> = ({ data, boxCenter, boxSize }) =>
 
     if (!data?.has_receptor || !data.ca_trace || data.ca_trace.length === 0) {
       ctx.fillStyle = '#94A3B8';
-      ctx.font = '13px Inter, sans-serif';
+      ctx.font = '13px Inter, system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText('Prepare a receptor to preview 3D CA backbone, protected metals & docking box', w / 2, h / 2);
       return;
     }
 
-    const pts = data.ca_trace;
+    // Stride-sample giant multimers so canvas stays 60fps on any complex
+    const rawPts = data.ca_trace;
+    const stride = Math.max(1, Math.ceil(rawPts.length / MAX_CA_POINTS));
+    const pts = stride === 1 ? rawPts : rawPts.filter((_, i) => i % stride === 0);
+
     let cx = 0;
     let cy = 0;
     let cz = 0;
@@ -58,7 +66,7 @@ export const PocketCanvas3D: React.FC<Props> = ({ data, boxCenter, boxSize }) =>
       const r = Math.hypot(p[0] - cx, p[1] - cy, p[2] - cz);
       if (r > maxR) maxR = r;
     }
-    const scale = (Math.min(w, h) * 0.42) / maxR;
+    const scale = (Math.min(w, h) * 0.41) / maxR;
     const cosY = Math.cos(rot.ry);
     const sinY = Math.sin(rot.ry);
     const cosX = Math.cos(rot.rx);
@@ -76,7 +84,7 @@ export const PocketCanvas3D: React.FC<Props> = ({ data, boxCenter, boxSize }) =>
     };
 
     // 1. CA trace polyline
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.58)';
     ctx.lineWidth = 1.6;
     ctx.beginPath();
     pts.forEach((p, idx) => {
@@ -87,16 +95,18 @@ export const PocketCanvas3D: React.FC<Props> = ({ data, boxCenter, boxSize }) =>
     ctx.stroke();
 
     // 2. Protected metals & cofactors (amber/violet spheres)
-    for (const het of data.cofactors_metals || []) {
+    const hets = (data.cofactors_metals || []).slice(0, MAX_HET_POINTS);
+    for (const het of hets) {
       const [sx, sy] = project(het.xyz);
-      ctx.fillStyle = het.el === 'FE' || het.el === 'ZN' || het.el === 'CA' || het.el === 'MG' ? '#F59E0B' : '#A855F7';
+      ctx.fillStyle = ['FE', 'ZN', 'CA', 'MG', 'MN', 'CU', 'NI', 'CO'].includes(het.el.toUpperCase()) ? '#F59E0B' : '#A855F7';
       ctx.beginPath();
-      ctx.arc(sx, sy, 4.2, 0, Math.PI * 2);
+      ctx.arc(sx, sy, 5.0, 0, Math.PI * 2);
       ctx.fill();
     }
 
     // 3. Top docked pose atoms (bright emerald)
-    for (const atom of data.top_pose_atoms || []) {
+    const poseAtoms = (data.top_pose_atoms || []).slice(0, MAX_POSE_POINTS);
+    for (const atom of poseAtoms) {
       const [sx, sy] = project(atom.xyz);
       ctx.fillStyle = atom.el === 'O' ? '#F87171' : atom.el === 'N' ? '#60A5FA' : '#10B981';
       ctx.beginPath();
@@ -132,22 +142,28 @@ export const PocketCanvas3D: React.FC<Props> = ({ data, boxCenter, boxSize }) =>
     }
     ctx.stroke();
 
-    ctx.fillStyle = '#CBD5E1';
-    ctx.font = '11px ui-monospace, monospace';
+    // Legend & coordinate HUD
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+    ctx.fillRect(8, h - 28, w - 16, 22);
+    ctx.fillStyle = '#E2E8F0';
+    ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = 'left';
     ctx.fillText(
-      `${data.pdb_name || 'Receptor'} | Box (${boxCenter.map((v) => v.toFixed(1)).join(', ')}) Size ${boxSize.map((v) => v.toFixed(1)).join('x')} A | Drag to rotate`,
-      12,
-      h - 12
+      `${data.pdb_name || 'Receptor'} | Box (${boxCenter.map((v) => v.toFixed(1)).join(', ')}) ${boxSize.map((v) => v.toFixed(0)).join('x')} A | Drag / Arrows`,
+      14,
+      h - 13
     );
   }, [data, boxCenter, boxSize, rot]);
 
   return (
     <canvas
       ref={canvasRef}
-      width={620}
-      height={320}
-      className="w-full rounded-xl border border-slate-800 cursor-grab active:cursor-grabbing"
+      width={640}
+      height={340}
+      tabIndex={0}
+      role="img"
+      aria-label={`Interactive 3D docking box preview for ${data?.pdb_name || 'receptor'}. Drag or press arrow keys to rotate.`}
+      className="w-full rounded-xl border border-slate-800 cursor-grab active:cursor-grabbing focus:outline-none focus:ring-2 focus:ring-teal-500 touch-none"
       onMouseDown={(e) => {
         dragRef.current = { active: true, x: e.clientX, y: e.clientY };
       }}
@@ -163,6 +179,36 @@ export const PocketCanvas3D: React.FC<Props> = ({ data, boxCenter, boxSize }) =>
         const dy = e.clientY - dragRef.current.y;
         dragRef.current = { active: true, x: e.clientX, y: e.clientY };
         setRot((prev) => ({ rx: prev.rx + dy * 0.01, ry: prev.ry + dx * 0.01 }));
+      }}
+      onTouchStart={(e) => {
+        const t = e.touches[0];
+        if (t) dragRef.current = { active: true, x: t.clientX, y: t.clientY };
+      }}
+      onTouchEnd={() => {
+        dragRef.current.active = false;
+      }}
+      onTouchMove={(e) => {
+        const t = e.touches[0];
+        if (!dragRef.current.active || !t) return;
+        const dx = t.clientX - dragRef.current.x;
+        const dy = t.clientY - dragRef.current.y;
+        dragRef.current = { active: true, x: t.clientX, y: t.clientY };
+        setRot((prev) => ({ rx: prev.rx + dy * 0.01, ry: prev.ry + dx * 0.01 }));
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          setRot((prev) => ({ ...prev, ry: prev.ry - 0.15 }));
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          setRot((prev) => ({ ...prev, ry: prev.ry + 0.15 }));
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setRot((prev) => ({ ...prev, rx: prev.rx - 0.15 }));
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setRot((prev) => ({ ...prev, rx: prev.rx + 0.15 }));
+        }
       }}
     />
   );
