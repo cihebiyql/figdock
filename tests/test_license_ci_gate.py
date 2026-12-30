@@ -422,6 +422,126 @@ def test_license_parser_hardening_lgpl3_preamble_proprietary_trove_and_spdx_trai
     assert rows_a == rows_b
 
 
+def test_license_parser_closes_lgpl_spoofing_and_long_document_bypasses() -> None:
+    """Close all Phase B adversarial bypasses: spoofed LGPL prose, dual-clause GPL, >2000-char riders, and GCC exception."""
+    import email.message
+
+    gate = _load_gate_module()
+    policy = gate.load_policy(POLICY_FILE)
+    green_set = {x.upper() for x in policy.get("allowed_spdx_green", [])}
+    yellow_set = {x.upper() for x in policy.get("allowed_spdx_yellow_dynamic_only", [])}
+    denied_patterns = list(policy.get("denied_spdx_patterns", []))
+
+    # Cleanup check: _classify_atomic_license("NO-LICENSE") consistently returns "denied"
+    assert gate._classify_atomic_license("NO-LICENSE", green_set, yellow_set, denied_patterns) == "denied"
+
+    # 1. All 4 reproduced adversarial LGPL-mentioning GPL-3.0 / dual-clause GPL texts MUST fail closed (denied)
+    adversarial_lgpl_spoofs = [
+        (
+            "This package is NOT distributed under the GNU Lesser General Public License;\n"
+            "it is licensed under the GNU General Public License version 3.\n"
+        ),
+        (
+            "Rather than the GNU Lesser General Public License,\n"
+            "this software uses the GNU General Public License Version 3.\n"
+        ),
+        (
+            "Core library: GNU Lesser General Public License Version 3.\n"
+            "CLI and plugins: GNU General Public License Version 3 (GPL-3.0-only).\n"
+        ),
+        (
+            "# Unlike GNU Lesser General Public License v3, we use GPL-3.0\n"
+            "GNU General Public License\n"
+            "Version 3, 29 June 2007\n"
+        ),
+        # Clean FSF LGPL-3.0 title with appended independent GPL-3.0 dual-clause rider
+        (
+            "GNU LESSER GENERAL PUBLIC LICENSE\n"
+            "Version 3, 29 June 2007\n\n"
+            "This version of the GNU Lesser General Public License incorporates the terms and conditions "
+            "of version 3 of the GNU General Public License, supplemented by the additional permissions listed below.\n\n"
+            "CLI and plugins: GNU General Public License Version 3 (GPL-3.0-only).\n"
+        ),
+    ]
+    for bad_text in adversarial_lgpl_spoofs:
+        m = email.message.Message()
+        m["Classifier"] = "License :: OSI Approved :: MIT License"
+        m["License"] = bad_text
+        lic = gate.extract_python_dist_license(m)
+        assert gate.evaluate_spdx_expression(lic, policy)[0] == "denied", f"Bypassed for {bad_text!r} -> {lic}"
+
+    # 2. All 3 reproduced >2000-char trailing-rider bypasses past MIT header MUST fail closed (denied)
+    mit_long_header = (
+        "MIT License\n\n"
+        "Permission is hereby granted, free of charge, to any person obtaining a copy of this software.\n"
+        + ("Third-party permissive notice padding line for long license header.\n" * 45)
+    )
+    assert len(mit_long_header) > 2500
+    for deep_rider in (
+        "Additional module license: GPL-3.0-only.\n",
+        "Network module governed by GNU Affero General Public License v3.\n",
+        "Proprietary commercial terms apply.\n",
+    ):
+        m_long = email.message.Message()
+        m_long["Classifier"] = "License :: OSI Approved :: MIT License"
+        m_long["License"] = mit_long_header + deep_rider
+        lic_long = gate.extract_python_dist_license(m_long)
+        assert gate.evaluate_spdx_expression(lic_long, policy)[0] == "denied", (
+            f"Deep rider bypassed past 2000 chars: {deep_rider!r} -> {lic_long}"
+        )
+
+    # 3. Genuine full FSF LGPL-3.0 document (including Section 0 "GNU GPL" definition) MUST still classify as LGPL-3.0 (yellow)
+    genuine_lgpl3 = email.message.Message()
+    genuine_lgpl3["License"] = (
+        "                   GNU LESSER GENERAL PUBLIC LICENSE\n"
+        "                       Version 3, 29 June 2007\n\n"
+        " Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>\n"
+        " Everyone is permitted to copy and distribute verbatim copies\n"
+        " of this license document, but changing it is not allowed.\n\n"
+        "  This version of the GNU Lesser General Public License incorporates\n"
+        "the terms and conditions of version 3 of the GNU General Public\n"
+        "License, supplemented by the additional permissions listed below.\n\n"
+        "  0. Additional Definitions.\n\n"
+        '  As used herein, "this License" refers to version 3 of the GNU Lesser\n'
+        'General Public License, and the "GNU GPL" refers to version 3 of the GNU\n'
+        "General Public License.\n\n"
+        "  You may convey a Combined Work under terms of your choice if you\n"
+        "provide a copy of the GNU GPL and this License document.\n"
+    )
+    lgpl3_res = gate.extract_python_dist_license(genuine_lgpl3)
+    assert lgpl3_res == "LGPL-3.0-or-later"
+    assert gate.evaluate_spdx_expression(lgpl3_res, policy)[0] == "yellow"
+
+    # 4. Real scipy libgfortran GCC Runtime Library Exception block MUST pass as BSD-3-Clause (green),
+    #    while appending an unrelated Proprietary/GPL rider AFTER that block MUST still fail closed (denied)!
+    scipy_like_gcc_block = (
+        "Copyright (c) 2001-2002 Enthought, Inc. 2003, SciPy Developers.\n"
+        "Redistribution and use in source and binary forms, with or without modification, are permitted.\n\n"
+        " Name: GCC runtime library\n"
+        " Files: scipy.libs\\libscipy_openblas.dll\n"
+        " Availability: https://gcc.gnu.org/git/?p=gcc.git;a=tree;f=libgfortran\n"
+        " License: GPL-3.0-or-later WITH GCC-exception-3.1\n"
+        "   Under Section 7 of GPL version 3, you are granted additional permissions described in the\n"
+        "   GCC Runtime Library Exception, version 3.1.\n"
+        "   GCC RUNTIME LIBRARY EXCEPTION\n"
+        "   ----\n"
+        "   GNU GENERAL PUBLIC LICENSE\n"
+        "   Version 3, 29 June 2007\n"
+        "   13. Use with the GNU Affero General Public License.\n"
+        "   Does not permit incorporating your program into proprietary programs.\n"
+        "   <http://www.gnu.org/philosophy/why-not-lgpl.html>.\n"
+    )
+    m_scipy_ok = email.message.Message()
+    m_scipy_ok["Classifier"] = "License :: OSI Approved :: BSD License"
+    m_scipy_ok["License"] = scipy_like_gcc_block
+    assert gate.evaluate_spdx_expression(gate.extract_python_dist_license(m_scipy_ok), policy)[0] == "green"
+
+    m_scipy_poisoned = email.message.Message()
+    m_scipy_poisoned["Classifier"] = "License :: OSI Approved :: BSD License"
+    m_scipy_poisoned["License"] = scipy_like_gcc_block + "\nProprietary commercial terms apply to extra plugin.\n"
+    assert gate.evaluate_spdx_expression(gate.extract_python_dist_license(m_scipy_poisoned), policy)[0] == "denied"
+
+
 def test_sqlite_job_store_persistence_and_cancellation(tmp_path: Path) -> None:
     db_file = tmp_path / "jobs.sqlite"
     store = JobStore(db_path=db_file, max_workers=1)

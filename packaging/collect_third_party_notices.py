@@ -219,7 +219,7 @@ def _canonicalize_single_token(token: str) -> str:
         return "UNKNOWN"
     base = re.split(r"\s+WITH\s+", raw, maxsplit=1, flags=re.IGNORECASE)[0].strip()
     up = base.upper()
-    if up in ("UNKNOWN", "NONE", "NOASSERTION", "UNLICENSED", "ALL RIGHTS RESERVED", "PROPRIETARY"):
+    if up in ("UNKNOWN", "NONE", "NOASSERTION", "UNLICENSED", "NO-LICENSE", "ALL RIGHTS RESERVED", "PROPRIETARY"):
         return up
     if "NON-COMMERCIAL" in up or "NONCOMMERCIAL" in up or "CC-BY-NC" in up or "CC BY-NC" in up:
         return "CC-BY-NC"
@@ -310,7 +310,7 @@ def _classify_atomic_license(
                 return "denied"
         elif pu in norm_up:
             return "denied"
-    if norm_up in ("UNKNOWN", "NOASSERTION", "NONE", "UNLICENSED"):
+    if norm_up in ("UNKNOWN", "NOASSERTION", "NONE", "UNLICENSED", "NO-LICENSE"):
         return "denied"
     return "unknown"
 
@@ -455,6 +455,77 @@ def _is_redline_spdx(spdx: str) -> bool:
     return spdx.upper().startswith(_REDLINE_CLASSIFIER_PREFIXES)
 
 
+_GCC_RUNTIME_EXCEPTION_BLOCK_RE = re.compile(
+    r"(?ims)^[ \t]*Name:\s*GCC\s+runtime\s+library\b[^\n]*\n"
+    r"(?:[^\n]*\n){0,10}?"
+    r"[ \t]*License:\s*GPL-3\.0(?:-or-later)?\s+WITH\s+GCC-exception-3\.1\b"
+    r".*?GCC\s+RUNTIME\s+LIBRARY\s+EXCEPTION"
+    r".*?GNU\s+GENERAL\s+PUBLIC\s+LICENSE\s+Version\s+3,\s+29\s+June\s+2007"
+    r".*?why-not-lgpl\.html>?\.\s*",
+)
+_FSF_LGPL_TITLE_RE = re.compile(r"^\s*GNU\s+(?:LESSER|LIBRARY)\s+GENERAL\s+PUBLIC\s+LICENSE\s*$", re.IGNORECASE)
+_FSF_LGPL_VERSION_RE = re.compile(r"^\s*VERSION\s+(?:(3)|(2(?:\.1)?))(?:\s*,.*)?\s*$", re.IGNORECASE)
+_FSF_LGPL_CANONICAL_CLAUSES = (
+    # FSF LGPL-3.0 preamble & Section 0/body cross-references to the base GPLv3 document
+    re.compile(
+        r"THIS VERSION OF THE GNU LESSER GENERAL PUBLIC LICENSE INCORPORATES THE TERMS AND CONDITIONS "
+        r"OF VERSION 3 OF THE GNU GENERAL PUBLIC LICENSE",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r'THE\s+"GNU GPL"\s+REFERS TO VERSION 3 OF THE GNU GENERAL PUBLIC LICENSE',
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bTHE\s+GNU\s+GPL\b", re.IGNORECASE),
+    # FSF LGPL-2.1 canonical preamble & Sections 3/11 cross-references
+    re.compile(
+        r"BY\s+CONTRAST,\s+THE\s+GNU\s+GENERAL\s+PUBLIC\s+LICENSES\s+ARE\s+INTENDED\s+TO\s+GUARANTEE\s+"
+        r"YOUR\s+FREEDOM\s+TO\s+SHARE\s+AND\s+CHANGE\s+FREE\s+SOFTWARE",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bORDINARY\s+GNU\s+GENERAL\s+PUBLIC\s+LICENSE\b", re.IGNORECASE),
+    re.compile(r"\bFIRST\s+RELEASED\s+VERSION\s+OF\s+THE\s+LESSER\s+GPL\b", re.IGNORECASE),
+    re.compile(
+        r"LICENSE\s+RESTRICTIONS\s+OF\s+OTHER\s+PROPRIETARY\s+LIBRARIES\s+THAT\s+DO\s+NOT\s+NORMALLY\s+"
+        r"ACCOMPANY\s+THE\s+OPERATING\s+SYSTEM",
+        re.IGNORECASE,
+    ),
+)
+
+
+def _strip_verified_gcc_runtime_exception_blocks(raw_lic: str) -> str:
+    """Strip ONLY verified bundled `GCC runtime library` (`GPL-3.0-or-later WITH GCC-exception-3.1`) appendices.
+
+    Leaves all text before and after the verified FSF GCC Runtime Library Exception + attached GPLv3
+    reference block completely intact so any independent GPL/AGPL/Proprietary rider is still caught.
+    """
+    return _GCC_RUNTIME_EXCEPTION_BLOCK_RE.sub("\n", raw_lic)
+
+
+def _detect_and_strip_fsf_lgpl_boilerplate(raw_lic: str) -> tuple[bool, str | None, str]:
+    """Return `(is_fsf_lgpl_doc, lgpl_spdx, scan_text)` for strict full-document license auditing.
+
+    Only treats `raw_lic` as a genuine FSF LGPL document when its leading non-blank lines are a clean
+    FSF LGPL title + version header (rejecting prose/negation/dual-clause headers), and strips ONLY
+    canonical FSF LGPL cross-reference sentences while keeping the rest of the document scanned.
+    """
+    non_blank = [ln.strip() for ln in raw_lic.splitlines() if ln.strip()]
+    is_fsf_lgpl = False
+    lgpl_spdx: str | None = None
+    if len(non_blank) >= 2 and _FSF_LGPL_TITLE_RE.match(non_blank[0]):
+        ver_m = _FSF_LGPL_VERSION_RE.match(non_blank[1])
+        if ver_m:
+            is_fsf_lgpl = True
+            lgpl_spdx = "LGPL-3.0-or-later" if ver_m.group(1) else "LGPL-2.1-or-later"
+
+    norm_scan = re.sub(r"\s+", " ", raw_lic).upper()
+    if is_fsf_lgpl:
+        for clause_re in _FSF_LGPL_CANONICAL_CLAUSES:
+            norm_scan = clause_re.sub(" ", norm_scan)
+        norm_scan = re.sub(r"\s+", " ", norm_scan).strip()
+    return is_fsf_lgpl, lgpl_spdx, norm_scan
+
+
 def extract_python_dist_license(meta: Any) -> str:
     """Extract normalized SPDX license string from a Python distribution's metadata (fail-closed on GPL/Proprietary)."""
     lexpr = (meta.get("License-Expression") or "").strip()
@@ -480,66 +551,54 @@ def extract_python_dist_license(meta: Any) -> str:
                 return " AND ".join(dict.fromkeys([cand, *mapped_cls]))
             return first_line
 
-    # Scan a wide normalized multiline window (up to 2000 chars) covering copyright preambles & primary license text
-    # without misreading bundled compiler runtime appendices (e.g. scipy's libgfortran GCC-exception-3.1 at char 6262+)
-    norm_full = re.sub(r"\s+", " ", raw_lic[:2000]).upper() if raw_lic else ""
-    lead_up = norm_full[:240]
-    if norm_full:
-        if "GNU AFFERO GENERAL PUBLIC LICENSE" in norm_full or re.search(r"\bAGPL(?:[-_ ]?V?3)?\b", norm_full):
+    # Scan the ENTIRE multiline license text (zero arbitrary character truncation cap!).
+    # Strip ONLY verified `GCC runtime library` (`GCC-exception-3.1`) compiler-runtime blocks (e.g. scipy/libgfortran)
+    # and canonical FSF LGPL cross-reference sentences on strictly titled FSF LGPL documents.
+    cleaned_lic = _strip_verified_gcc_runtime_exception_blocks(raw_lic) if raw_lic else ""
+    is_fsf_lgpl, fsf_lgpl_spdx, norm_scan = _detect_and_strip_fsf_lgpl_boilerplate(cleaned_lic) if cleaned_lic else (False, None, "")
+
+    if norm_scan:
+        if "GNU AFFERO GENERAL PUBLIC LICENSE" in norm_scan or re.search(r"\bAGPL(?:[-_ ]?V?3)?\b", norm_scan):
             return "AGPL-3.0-only"
-        if "SERVER SIDE PUBLIC LICENSE" in norm_full or re.search(r"\bSSPL(?:[-_ ]?V?1)?\b", norm_full):
+        if "SERVER SIDE PUBLIC LICENSE" in norm_scan or re.search(r"\bSSPL(?:[-_ ]?V?1)?\b", norm_scan):
             return "SSPL-1.0"
         if (
-            "NON-COMMERCIAL" in norm_full
-            or "NONCOMMERCIAL" in norm_full
-            or "ACADEMIC USE ONLY" in norm_full
-            or "CC-BY-NC" in norm_full
-            or "CC BY-NC" in norm_full
+            "NON-COMMERCIAL" in norm_scan
+            or "NONCOMMERCIAL" in norm_scan
+            or "ACADEMIC USE ONLY" in norm_scan
+            or "CC-BY-NC" in norm_scan
+            or "CC BY-NC" in norm_scan
         ):
             return "NonCommercial"
-        if re.search(r"\bPROPRIETARY\b", norm_full):
+        if re.search(r"\bPROPRIETARY\b", norm_scan):
             return "Proprietary"
-
-        # Distinguish genuine FSF LGPL documents (whose preamble legitimately references GPLv3) from GPL documents!
-        lgpl_title_m = re.search(r"\bGNU\s+(?:LESSER|LIBRARY)\s+GENERAL\s+PUBLIC\s+LICENSE\b", lead_up)
-        gpl_in_lead_m = re.search(r"\bGNU\s+GENERAL\s+PUBLIC\s+LICENSE\b", lead_up)
-        is_lgpl_titled = bool(
-            lgpl_title_m
-            and (gpl_in_lead_m is None or lgpl_title_m.start() < gpl_in_lead_m.start())
-            and not re.search(r"\bNOT\s+(?:THE\s+)?GNU\s+(?:LESSER|LIBRARY)\s+GENERAL\s+PUBLIC\s+LICENSE\b", lead_up)
-        )
-        if is_lgpl_titled:
-            lgpl_spdx = (
-                "LGPL-3.0-or-later"
-                if ("VERSION 3" in lead_up or re.search(r"\bLGPL[-_ ]?V?3\b", lead_up))
-                else "LGPL-2.1-or-later"
-            )
-            if mapped_cls and any(_is_redline_spdx(x) for x in mapped_cls):
-                return " AND ".join(dict.fromkeys([lgpl_spdx, *mapped_cls]))
-            return lgpl_spdx
-
-        if "GNU GENERAL PUBLIC LICENSE" in norm_full or re.search(r"(?<![LA])\bGPL(?:[-_ ]?V?[23])?\b", norm_full):
+        if "GNU GENERAL PUBLIC LICENSE" in norm_scan or re.search(r"(?<![LA])\bGPL(?:[-_ ]?V?[23])?\b", norm_scan):
             return (
                 "GPL-3.0-only"
-                if ("VERSION 3" in norm_full or re.search(r"(?<![LA])\bGPL[-_ ]?V?3\b", norm_full))
+                if ("VERSION 3" in norm_scan or re.search(r"(?<![LA])\bGPL[-_ ]?V?3\b", norm_scan))
                 else "GPL-2.0-only"
             )
+
+        if is_fsf_lgpl and fsf_lgpl_spdx:
+            if mapped_cls and any(_is_redline_spdx(x) for x in mapped_cls):
+                return " AND ".join(dict.fromkeys([fsf_lgpl_spdx, *mapped_cls]))
+            return fsf_lgpl_spdx
 
     if mapped_cls:
         if any(_is_redline_spdx(x) for x in mapped_cls):
             return " AND ".join(mapped_cls)
         return " OR ".join(mapped_cls)
 
-    if norm_full:
-        if "GNU LESSER GENERAL PUBLIC LICENSE" in norm_full or "GNU LIBRARY GENERAL PUBLIC LICENSE" in norm_full:
-            return "LGPL-3.0-or-later" if "VERSION 3" in norm_full else "LGPL-2.1-or-later"
-        if "PERMISSION IS HEREBY GRANTED, FREE OF CHARGE" in norm_full:
+    if norm_scan:
+        if "GNU LESSER GENERAL PUBLIC LICENSE" in norm_scan or "GNU LIBRARY GENERAL PUBLIC LICENSE" in norm_scan:
+            return "LGPL-3.0-or-later" if "VERSION 3" in norm_scan else "LGPL-2.1-or-later"
+        if "PERMISSION IS HEREBY GRANTED, FREE OF CHARGE" in norm_scan:
             return "MIT"
-        if "REDISTRIBUTION AND USE IN SOURCE AND BINARY FORMS" in norm_full:
+        if "REDISTRIBUTION AND USE IN SOURCE AND BINARY FORMS" in norm_scan:
             return "BSD-3-Clause"
-        if "APACHE LICENSE" in norm_full and "2.0" in norm_full:
+        if "APACHE LICENSE" in norm_scan and "2.0" in norm_scan:
             return "Apache-2.0"
-        if "MOZILLA PUBLIC LICENSE" in norm_full and "2.0" in norm_full:
+        if "MOZILLA PUBLIC LICENSE" in norm_scan and "2.0" in norm_scan:
             return "MPL-2.0"
         if first_line and len(first_line) <= 64 and not first_line.lower().startswith("copyright"):
             cand = _canonicalize_single_token(first_line)

@@ -444,3 +444,89 @@ def test_hetatm_pdbqt_fixed_width_bounds_and_multichar_chain_remapping() -> None
     too_many = [f"C{i}" for i in range(63)]
     with pytest.raises(ValueError, match="at most 62"):
         _build_pdbqt_chain_map(too_many)
+
+
+def test_prepare_receptor_unified_multichar_chain_remapping_e2e(tmp_path: Path) -> None:
+    """End-to-end prepare_receptor() regression for multi-char chains: single 'AA' and colliding 'A'/'AA'/'AB'."""
+    src_st = gemmi.read_structure(str(BENCHMARKS / "3HTB.cif"))
+    src_chain = src_st[0][0]
+    aa_residues = [r.clone() for r in src_chain if gemmi.find_tabulated_residue(r.name).is_amino_acid()][:15]
+    assert len(aa_residues) == 15
+
+    def _make_chain_with_zn(chain_name: str, x_shift: float) -> gemmi.Chain:
+        ch = gemmi.Chain(chain_name)
+        for res in aa_residues:
+            rc = res.clone()
+            for at in rc:
+                at.pos = gemmi.Position(at.pos.x + x_shift, at.pos.y, at.pos.z)
+            ch.add_residue(rc)
+        # Place a catalytic ZN cleanly near the first residue CA
+        ca = ch[0].find_atom("CA", "*")
+        assert ca is not None
+        zn_res = gemmi.Residue()
+        zn_res.name = "ZN"
+        zn_res.seqid = gemmi.SeqId(501, " ")
+        zn_at = gemmi.Atom()
+        zn_at.name = "ZN"
+        zn_at.element = gemmi.Element("Zn")
+        zn_at.pos = gemmi.Position(ca.pos.x + 2.1, ca.pos.y + 2.1, ca.pos.z)
+        zn_at.b_iso = 15.0
+        zn_res.add_atom(zn_at)
+        ch.add_residue(zn_res)
+        return ch
+
+    # Scenario 1: Single multi-char chain 'AA' (15 polymer AAs + catalytic ZN)
+    st_single = gemmi.Structure()
+    st_single.name = "SYN_AA"
+    st_single.cell = src_st.cell
+    st_single.add_model(gemmi.Model("1"))
+    st_single[0].add_chain(_make_chain_with_zn("AA", 0.0))
+    cif_single = tmp_path / "single_aa.cif"
+    st_single.make_mmcif_document().write_file(str(cif_single))
+
+    res_single = prepare_receptor(
+        receptor_input=cif_single,
+        output_dir=tmp_path / "out_single_aa",
+        ph=7.4,
+        keep_metals=True,
+    )
+    assert res_single["pdbqt_chain_remap"] == {"AA": "A"}
+    pdbqt_single = Path(res_single["outputs"]["receptor_rigid_pdbqt"]).read_text(encoding="utf-8")
+    prot_chains_s = {ln[21] for ln in pdbqt_single.splitlines() if ln.startswith("ATOM  ")}
+    zn_chains_s = {ln[21] for ln in pdbqt_single.splitlines() if ln.startswith("HETATM") and ln[17:20].strip() == "ZN"}
+    assert prot_chains_s == {"A"}
+    assert zn_chains_s == {"A"}, f"Protein chain {prot_chains_s} and ZN chain {zn_chains_s} split in PDBQT!"
+
+    clean_cif_s = gemmi.read_structure(res_single["outputs"]["receptor_clean_cif"])
+    cif_chains_s = {ch.name for ch in clean_cif_s[0]}
+    assert cif_chains_s == {"A"}
+    assert any(res.name == "ZN" for res in clean_cif_s[0]["A"])
+
+    # Scenario 2: Colliding polymer chains 'A', 'AA', 'AB' (+ catalytic ZN each) — MUST NOT crash Meeko!
+    st_collide = gemmi.Structure()
+    st_collide.name = "SYN_COLLIDE"
+    st_collide.cell = src_st.cell
+    st_collide.add_model(gemmi.Model("1"))
+    st_collide[0].add_chain(_make_chain_with_zn("A", 0.0))
+    st_collide[0].add_chain(_make_chain_with_zn("AA", 60.0))
+    st_collide[0].add_chain(_make_chain_with_zn("AB", 120.0))
+    cif_collide = tmp_path / "collide_chains.cif"
+    st_collide.make_mmcif_document().write_file(str(cif_collide))
+
+    res_collide = prepare_receptor(
+        receptor_input=cif_collide,
+        output_dir=tmp_path / "out_collide",
+        ph=7.4,
+        keep_metals=True,
+    )
+    assert res_collide["pdbqt_chain_remap"] == {"AA": "B", "AB": "C"}
+    pdbqt_col = Path(res_collide["outputs"]["receptor_rigid_pdbqt"]).read_text(encoding="utf-8")
+    prot_chains_c = {ln[21] for ln in pdbqt_col.splitlines() if ln.startswith("ATOM  ")}
+    zn_chains_c = {ln[21] for ln in pdbqt_col.splitlines() if ln.startswith("HETATM") and ln[17:20].strip() == "ZN"}
+    assert prot_chains_c == {"A", "B", "C"}
+    assert zn_chains_c == {"A", "B", "C"}
+
+    clean_cif_c = gemmi.read_structure(res_collide["outputs"]["receptor_clean_cif"])
+    assert {ch.name for ch in clean_cif_c[0]} == {"A", "B", "C"}
+    for ch_id in ("A", "B", "C"):
+        assert any(res.name == "ZN" for res in clean_cif_c[0][ch_id])

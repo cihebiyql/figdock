@@ -700,3 +700,25 @@ def test_freesasa_crash_guard_and_posebusters_malformed_receptor_fail_closed(
     assert pb_all_nan["pb_total_checks"] == 2
     assert pb_all_nan["pb_pass_count"] == 0
     assert set(pb_all_nan["pb_not_evaluated_checks"]) == {"sanitization", "volume_overlap_with_protein"}
+
+    # 5. Missing sdf_path and failed cofold frame extraction MUST set buried_dsasa_a2=None (never fabricate 0.0)
+    ranked_missing = validate_and_rank_poses(
+        poses=[
+            {"ligand_id": "NO_SDF", "parent_id": "NO_SDF", "engine": "vina", "pose_rank": 1, "vina_kcal_mol": -7.5},
+            {
+                "ligand_id": "BAD_COFOLD",
+                "parent_id": "BAD_COFOLD",
+                "engine": "boltz2",
+                "pose_rank": 1,
+                "sdf_path": str(pose_path),
+                "complex_cif_path": str(bad_cif),
+                "boltz2_affinity_pred": -1.5,
+            },
+        ],
+        receptor_path=rec_pdb,
+        hard_pb_gate=True,
+    )
+    by_lid_m = {r["ligand_id"]: r for r in ranked_missing["ranked_poses"]}
+    assert by_lid_m["NO_SDF"]["buried_dsasa_a2"] is None
+    assert by_lid_m["BAD_COFOLD"]["buried_dsasa_a2"] is None
+    assert by_lid_m["BAD_COFOLD"]["cofold_frame_extraction_failed"] is True

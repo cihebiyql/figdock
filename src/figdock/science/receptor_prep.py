@@ -871,6 +871,17 @@ def _build_pdbqt_chain_map(chain_names: Iterable[str]) -> tuple[dict[str, str], 
     return full_map, remapped
 
 
+def _remap_residue_selector(selector: str, chain_map: dict[str, str]) -> str:
+    """Remap the chain prefix of a `CHAIN:SEQ[ICODE]` selector using `chain_map` (preserving already-mapped IDs)."""
+    tok = selector.strip()
+    if ":" not in tok:
+        return tok
+    ch_raw, rest = tok.split(":", 1)
+    ch_key = ch_raw.strip()
+    mapped = chain_map.get(ch_key, ch_key)
+    return f"{mapped}:{rest.strip()}"
+
+
 def _format_pdbqt_hetatm_line(
     *,
     serial: int,
@@ -1645,6 +1656,40 @@ def prepare_receptor(
 
     diff_removed["waters_count"] = [{"removed_waters": waters_removed_total}]
 
+    # Compute ONE unified collision-free 1-character chain map across ALL kept polymer + HETATM chains
+    # BEFORE PDB export, protonation, Meeko compilation, and HETATM PDBQT writing!
+    prep_warnings: list[str] = []
+    kept_chain_names = [ch.name for ch in poly_model] + [ch_name for ch_name, _, _ in preserved_hets]
+    unified_chain_map, pdbqt_chain_remap = _build_pdbqt_chain_map(kept_chain_names)
+    if pdbqt_chain_remap:
+        for ch in poly_model:
+            ch.name = unified_chain_map[(ch.name or "").strip()]
+        preserved_hets = [
+            (unified_chain_map[(ch_name or "").strip()], hres, kind)
+            for ch_name, hres, kind in preserved_hets
+        ]
+        for ch_entry in diff_kept["chains"]:
+            orig_ch = str(ch_entry["chain"]).strip()
+            mapped_ch = unified_chain_map.get(orig_ch, orig_ch)
+            if mapped_ch != orig_ch:
+                ch_entry["original_chain"] = orig_ch
+                ch_entry["chain"] = mapped_ch
+        for bucket_key in ("metals", "cofactors", "bridge_waters"):
+            for entry in diff_kept[bucket_key]:
+                orig_rid = str(entry["res_id"])
+                mapped_rid = _remap_residue_selector(orig_rid, unified_chain_map)
+                if mapped_rid != orig_rid:
+                    entry["original_res_id"] = orig_rid
+                    entry["res_id"] = mapped_rid
+        prep_warnings.append(
+            "Remapped multi-character chain ID(s) to collision-free 1-character PDB/PDBQT chain IDs: "
+            + ", ".join(f"{src}->{dst}" for src, dst in sorted(pdbqt_chain_remap.items()))
+        )
+
+    remapped_user_overrides: dict[str, str] = {}
+    for raw_k, raw_v in (protonation_overrides or {}).items():
+        remapped_user_overrides[_remap_residue_selector(raw_k, unified_chain_map)] = raw_v
+
     # Automatically protect ALL preserved catalytic metals & metal-bearing cofactors from HIS/ASN/GLN H-bond flips!
     has_preserved_metal = any(
         kind == "metal"
@@ -1652,7 +1697,7 @@ def prepare_receptor(
         for _ch, hres, kind in preserved_hets
     )
     metal_auto_ov, metal_lock_records = _detect_metal_coordinated_overrides(poly_model, preserved_hets)
-    effective_overrides = {**metal_auto_ov, **(protonation_overrides or {})}
+    effective_overrides = {**metal_auto_ov, **remapped_user_overrides}
     _apply_protonation_overrides(poly_st, effective_overrides)
 
     has_pdb2pqr = importlib.util.find_spec("pdb2pqr") is not None
@@ -1662,7 +1707,6 @@ def prepare_receptor(
     reduce_bin = resolve_executable(["reduce"], env_var="FIGDOCK_REDUCE_BIN", allowed_basenames={"reduce"})
 
     poly_pdb_raw = poly_st.make_pdb_string()
-    prep_warnings: list[str] = []
     if has_preserved_metal:
         prep_warnings.append(
             "Preserved catalytic/cofactor metal(s) detected: enabled `--noopt`/`-NOFLIP` during protonation to prevent "
@@ -1773,7 +1817,7 @@ def prepare_receptor(
     flex_applied: list[str] = []
     if flex_residues:
         for fr in flex_residues:
-            token = fr.strip()
+            token = _remap_residue_selector(fr, unified_chain_map)
             if not token:
                 continue
             try:
@@ -1795,7 +1839,6 @@ def prepare_receptor(
         dtype=float,
     ) if len(clean_model) > 0 else np.zeros((0, 3))
     env_polar = np.asarray(polar_prot_pts, dtype=float) if polar_prot_pts else np.zeros((0, 3))
-    pdbqt_chain_remap: dict[str, str] = {}
     existing_chain_names = [c.name for c in poly_model] + [c.name for c in clean_model]
     het_block, het_warns = _het_residues_to_pdbqt_block(
         preserved_hets,

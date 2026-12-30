@@ -956,7 +956,7 @@ def validate_and_rank_poses(
                             "interface_hbonds": 0,
                             "min_protein_dist_a": None,
                             "contact_atoms_4a": 0,
-                            "buried_dsasa_a2": 0.0,
+                            "buried_dsasa_a2": None,
                             "sasa_method": "rdFreeSASA_ShrakeRupley",
                             "metal_chelation_count": 0,
                             "min_metal_dist_a": None,
@@ -1054,7 +1054,7 @@ def validate_and_rank_poses(
                 item.setdefault("pb_failed_checks", ["missing_pose_sdf"])
                 item.setdefault("pb_not_evaluated_checks", [])
                 item.setdefault("interface_hbonds", 0)
-                item.setdefault("buried_dsasa_a2", 0.0)
+                item.setdefault("buried_dsasa_a2", None)
                 item.setdefault("metal_chelation_count", 0)
                 item.setdefault("min_metal_dist_a", None)
                 item.setdefault("metal_clash_detected", False)
