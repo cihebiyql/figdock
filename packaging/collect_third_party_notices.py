@@ -465,7 +465,31 @@ _GCC_RUNTIME_EXCEPTION_BLOCK_RE = re.compile(
     r".*?why-not-lgpl\.html>?\.\s*",
 )
 _FSF_GCC_EXCEPTION_3_1_SHA256 = "dde32fb6079cfdd6789cbeb7b055f9ed43ce749a86041ae406e24776a894a542"
-_FSF_GPL_3_0_SHA256 = "cd83b5f465e54b1132f7000d6934b8652da0c2161fd663bdb3ac078f88355c45"
+_FSF_GPL_3_0_SHA256_SET = frozenset(
+    {
+        # Official FSF GPLv3 verbatim text (<https://www.gnu.org/philosophy/why-not-lgpl.html>.)
+        "cd83b5f465e54b1132f7000d6934b8652da0c2161fd663bdb3ac078f88355c45",
+        # Official FSF GPLv3 verbatim text (<https://www.gnu.org/licenses/why-not-lgpl.html>.)
+        "972a178adadacfbdddec346b16d45fd4ed9937ec5e4a5bb46d8685ba4e73a0b1",
+    }
+)
+_FSF_LGPL_3_0_SHA256 = "690578875bea796fcc9a52eef18909104d21a3c1e0052e0dac70955d3e419899"
+_FSF_LGPL_2_1_SHA256 = "749f03a5886beb4d1be889d90679193dc78b32d1530daff64b8296ab5f41e930"
+_FSF_LGPL_3_0_BLOCK_RE = re.compile(
+    r"GNU\s+LESSER\s+GENERAL\s+PUBLIC\s+LICENSE\s+Version\s+3,\s+29\s+June\s+2007"
+    r".*?permanent\s+authorization\s+for\s+you\s+to\s+choose\s+that\s+version\s+for\s+the\s+Library\.",
+    re.DOTALL | re.IGNORECASE,
+)
+_FSF_LGPL_2_1_BLOCK_RE = re.compile(
+    r"GNU\s+LESSER\s+GENERAL\s+PUBLIC\s+LICENSE\s+Version\s+2\.1,\s+February\s+1999"
+    r".*?That's\s+all\s+there\s+is\s+to\s+it!",
+    re.DOTALL | re.IGNORECASE,
+)
+_FSF_GPL_3_0_BLOCK_RE = re.compile(
+    r"GNU\s+GENERAL\s+PUBLIC\s+LICENSE\s+Version\s+3,\s+29\s+June\s+2007"
+    r".*?why-not-lgpl\.html>?\.",
+    re.DOTALL | re.IGNORECASE,
+)
 _GCC_PREAMBLE_DENIED_RE = re.compile(
     r"\b(?:AGPL|SSPL|NON-?COMMERCIAL|ACADEMIC\s+USE\s+ONLY|CC[- ]BY-NC|PROPRIETARY|GNU\s+AFFERO|GPL[-_ ]?2|GPL-3\.0-ONLY)\b",
     re.IGNORECASE,
@@ -553,12 +577,56 @@ def _strip_verified_gcc_runtime_exception_blocks(raw_lic: str) -> str:
         gpl_body = block[gcc_end_m.end() + gpl_m.start() :]
         if _norm_fsf_sha256(gcc_body) != _FSF_GCC_EXCEPTION_3_1_SHA256:
             return block
-        if _norm_fsf_sha256(gpl_body) != _FSF_GPL_3_0_SHA256:
+        if _norm_fsf_sha256(gpl_body) not in _FSF_GPL_3_0_SHA256_SET:
             return block
 
         return "\n"
 
     return _GCC_RUNTIME_EXCEPTION_BLOCK_RE.sub(_validate_and_replace, raw_lic)
+
+
+def _strip_verified_fsf_lgpl_appendices(
+    raw_lic: str,
+    *,
+    has_redline_classifier: bool = False,
+) -> tuple[str, str | None]:
+    """Strip ONLY cryptographically verified verbatim FSF LGPL-2.1/LGPL-3.0 texts and (when LGPL-3.0 is verified)
+    their legally required verbatim FSF GPL-3.0 companion text.
+
+    Because FSF LGPL-3.0 is a set of additional permissions on top of GPL-3.0, compliant packages such as
+    MDAnalysis ship both full verbatim FSF LGPL-3.0 and GPL-3.0 (which includes GPLv3 Section 13 referencing AGPL).
+    Stripping strictly by exact canonical SHA-256 ensures:
+      - Even a 1-word tamper inside the FSF text fails SHA-256 and is scanned fail-closed.
+      - Standalone GPL-3.0 packages (lacking a verified FSF LGPL-3.0 body) NEVER have GPL-3.0 stripped.
+      - Any independent AGPL/GPL/SSPL/Proprietary clause before or after the FSF texts remains intact and is caught.
+    """
+    found_versions: set[str] = set()
+
+    def _strip_if_hash(expected: frozenset[str], version_tag: str | None = None):
+        def _cb(match: re.Match[str]) -> str:
+            txt = match.group(0)
+            if _norm_fsf_sha256(txt) in expected:
+                if version_tag is not None:
+                    found_versions.add(version_tag)
+                return "\n"
+            return txt
+
+        return _cb
+
+    out = _FSF_LGPL_3_0_BLOCK_RE.sub(_strip_if_hash(frozenset({_FSF_LGPL_3_0_SHA256}), "3.0"), raw_lic)
+    out = _FSF_LGPL_2_1_BLOCK_RE.sub(_strip_if_hash(frozenset({_FSF_LGPL_2_1_SHA256}), "2.1"), out)
+
+    # ONLY strip an accompanying verbatim FSF GPL-3.0 text when a genuine verified FSF LGPL-3.0 text is present
+    # and no Trove classifier flags a red-line license (GPL/AGPL/Proprietary).
+    if "3.0" in found_versions and not has_redline_classifier:
+        out = _FSF_GPL_3_0_BLOCK_RE.sub(_strip_if_hash(_FSF_GPL_3_0_SHA256_SET), out, count=1)
+
+    verified_spdx: str | None = None
+    if "3.0" in found_versions:
+        verified_spdx = "LGPL-3.0-or-later"
+    elif "2.1" in found_versions:
+        verified_spdx = "LGPL-2.1-or-later"
+    return out, verified_spdx
 
 
 def _detect_and_strip_fsf_lgpl_boilerplate(raw_lic: str) -> tuple[bool, str | None, str]:
@@ -611,9 +679,17 @@ def extract_python_dist_license(meta: Any) -> str:
             return first_line
 
     # Scan the ENTIRE multiline license text (zero arbitrary character truncation cap!).
-    # Strip ONLY verified `GCC runtime library` (`GCC-exception-3.1`) compiler-runtime blocks (e.g. scipy/libgfortran)
+    # Strip ONLY cryptographically verified `GCC runtime library` (`GCC-exception-3.1`) blocks (e.g. scipy/libgfortran),
+    # cryptographically verified verbatim FSF LGPL-2.1/LGPL-3.0 (+ LGPLv3-accompanied GPL-3.0) texts (e.g. mdanalysis),
     # and canonical FSF LGPL cross-reference sentences on strictly titled FSF LGPL documents.
+    has_redline_cls = any(_is_redline_spdx(x) for x in mapped_cls)
     cleaned_lic = _strip_verified_gcc_runtime_exception_blocks(raw_lic) if raw_lic else ""
+    verified_lgpl_spdx: str | None = None
+    if cleaned_lic:
+        cleaned_lic, verified_lgpl_spdx = _strip_verified_fsf_lgpl_appendices(
+            cleaned_lic,
+            has_redline_classifier=has_redline_cls,
+        )
     is_fsf_lgpl, fsf_lgpl_spdx, norm_scan = _detect_and_strip_fsf_lgpl_boilerplate(cleaned_lic) if cleaned_lic else (False, None, "")
 
     if norm_scan:
@@ -639,14 +715,17 @@ def extract_python_dist_license(meta: Any) -> str:
             )
 
         if is_fsf_lgpl and fsf_lgpl_spdx:
-            if mapped_cls and any(_is_redline_spdx(x) for x in mapped_cls):
+            if mapped_cls and has_redline_cls:
                 return " AND ".join(dict.fromkeys([fsf_lgpl_spdx, *mapped_cls]))
             return fsf_lgpl_spdx
 
     if mapped_cls:
-        if any(_is_redline_spdx(x) for x in mapped_cls):
+        if has_redline_cls:
             return " AND ".join(mapped_cls)
         return " OR ".join(mapped_cls)
+
+    if verified_lgpl_spdx:
+        return verified_lgpl_spdx
 
     if norm_scan:
         if "GNU LESSER GENERAL PUBLIC LICENSE" in norm_scan or "GNU LIBRARY GENERAL PUBLIC LICENSE" in norm_scan:

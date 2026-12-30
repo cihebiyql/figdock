@@ -561,6 +561,118 @@ def test_license_parser_closes_lgpl_spoofing_and_long_document_bypasses() -> Non
     assert gate.evaluate_spdx_expression(gate.extract_python_dist_license(m_w2_06), policy)[0] == "denied"
 
 
+def _load_canonical_fsf_lgpl3_for_test() -> str:
+    """Return the exact verbatim FSF LGPL-3.0 (Version 3, 29 June 2007) text for offline unit testing."""
+    import base64
+    import zlib
+
+    b64 = (
+        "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"
+    )
+    return zlib.decompress(base64.b64decode(b64)).decode("utf-8")
+
+
+def test_license_parser_mdanalysis_verbatim_lgpl3_gpl3_and_tamper_guards() -> None:
+    """Verify cryptographic FSF LGPLv3+GPLv3 companion handling (mdanalysis) and strict tamper/standalone GPLv3 denial."""
+    import email.message
+    import importlib.metadata as importlib_metadata
+    import re
+
+    gate = _load_gate_module()
+    policy = gate.load_policy(POLICY_FILE)
+
+    # Extract genuine verbatim FSF GPLv3 text directly from installed scipy metadata (zero network dependency in unit tests!)
+    scipy_raw = importlib_metadata.metadata("scipy").get("License") or ""
+    gpl3_m = re.search(
+        r"GNU\s+GENERAL\s+PUBLIC\s+LICENSE\s+Version\s+3,\s+29\s+June\s+2007.*?why-not-lgpl\.html>?\.",
+        scipy_raw,
+        flags=re.DOTALL | re.IGNORECASE,
+    )
+    assert gpl3_m is not None
+    canonical_gpl3 = gpl3_m.group(0)
+    assert "GNU Affero General Public License" in canonical_gpl3
+
+    # Canonical FSF LGPL-3.0 verbatim text (exact FSF Version 3, 29 June 2007 body)
+    canonical_lgpl3 = _load_canonical_fsf_lgpl3_for_test()
+    assert gate._norm_fsf_sha256(canonical_lgpl3) == gate._FSF_LGPL_3_0_SHA256
+
+    mda_header = (
+        "==========================================================================\n"
+        "Licensing of the ExampleBio library\n"
+        "==========================================================================\n\n"
+        "This library is packaged under the terms of the GNU Lesser\n"
+        "General Public License version 3 or any later version (LGPLv3+).\n\n"
+    )
+    mda_full = mda_header + canonical_lgpl3 + "\n\n==========\n\n" + canonical_gpl3 + "\n"
+
+    # 1. MDAnalysis-shaped LGPLv3+ header + canonical FSF LGPLv3 + canonical FSF GPLv3 (with Section 13 AGPL reference)
+    #    MUST evaluate cleanly as LGPL-3.0-or-later (yellow)!
+    m_mda_ok = email.message.Message()
+    m_mda_ok["Classifier"] = "License :: OSI Approved :: GNU Lesser General Public License v3 or later (LGPLv3+)"
+    m_mda_ok["License"] = mda_full
+    mda_lic = gate.extract_python_dist_license(m_mda_ok)
+    assert mda_lic == "LGPL-3.0-or-later"
+    assert gate.evaluate_spdx_expression(mda_lic, policy)[0] == "yellow"
+
+    # 2a. 1-word tamper inside the attached GPLv3 Section 13 MUST break SHA-256 and fail closed (denied)!
+    tampered_gpl3 = canonical_gpl3.replace(
+        "13. Use with the GNU Affero General Public License.",
+        "13. Mandatory Use with the GNU Affero General Public License.",
+        1,
+    )
+    assert tampered_gpl3 != canonical_gpl3
+    m_tamper = email.message.Message()
+    m_tamper["Classifier"] = "License :: OSI Approved :: GNU Lesser General Public License v3 or later (LGPLv3+)"
+    m_tamper["License"] = mda_header + canonical_lgpl3 + "\n\n" + tampered_gpl3 + "\n"
+    assert gate.evaluate_spdx_expression(gate.extract_python_dist_license(m_tamper), policy)[0] == "denied"
+
+    # 2b. Adding an independent AGPL rider before OR after the verified FSF texts MUST fail closed (denied)!
+    for poisoned_text in (
+        "Also licensed under AGPL-3.0-only.\n\n" + mda_full,
+        mda_full + "\nAlso licensed under AGPL-3.0-only.\n",
+    ):
+        m_poison = email.message.Message()
+        m_poison["Classifier"] = "License :: OSI Approved :: GNU Lesser General Public License v3 or later (LGPLv3+)"
+        m_poison["License"] = poisoned_text
+        assert gate.evaluate_spdx_expression(gate.extract_python_dist_license(m_poison), policy)[0] == "denied"
+
+    # 3. Standalone GPLv3 package (NO LGPLv3 companion, even with a spoofed LGPLv3+ classifier) MUST fail closed (denied)!
+    m_gpl3_only = email.message.Message()
+    m_gpl3_only["Classifier"] = "License :: OSI Approved :: GNU Lesser General Public License v3 or later (LGPLv3+)"
+    m_gpl3_only["License"] = "MyTool is licensed under GPLv3.\n\n" + canonical_gpl3
+    assert gate.evaluate_spdx_expression(gate.extract_python_dist_license(m_gpl3_only), policy)[0] == "denied"
+
+
 def test_sqlite_job_store_persistence_and_cancellation(tmp_path: Path) -> None:
     db_file = tmp_path / "jobs.sqlite"
     store = JobStore(db_path=db_file, max_workers=1)
