@@ -20,8 +20,10 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import math
 import re
 import tempfile
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -128,7 +130,7 @@ def _fetch_rcsb_cif(pdb_id: str, out_dir: Path) -> Path:
     if dst.exists() and dst.stat().st_size > 1000:
         return dst
     url = f"https://files.rcsb.org/download/{pid}.cif"
-    resp = httpx.get(url, timeout=30.0, follow_redirects=True, headers={"User-Agent": "figdock/0.1"})
+    resp = httpx.get(url, timeout=30.0, follow_redirects=True, headers={"User-Agent": "figdock/0.2"})
     resp.raise_for_status()
     dst.write_bytes(resp.content)
     return dst
@@ -818,6 +820,114 @@ def _detect_metal_coordinated_overrides(
     return auto_overrides, lock_records
 
 
+_PDBQT_CHAIN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+
+def _build_pdbqt_chain_map(chain_names: Iterable[str]) -> tuple[dict[str, str], dict[str, str]]:
+    """Build a collision-free deterministic 1-character chain map for PDBQT's 1-char chain column.
+
+    Returns `(full_map, remapped_only)`. Raises `ValueError` if more than 62 distinct chains exist.
+    """
+    unique_chains: list[str] = []
+    seen: set[str] = set()
+    for raw in chain_names:
+        ch = (raw or "").strip()
+        if ch not in seen:
+            seen.add(ch)
+            unique_chains.append(ch)
+
+    if len(unique_chains) > len(_PDBQT_CHAIN_ALPHABET):
+        raise ValueError(
+            f"PDBQT 1-character chain column supports at most {len(_PDBQT_CHAIN_ALPHABET)} distinct chains; "
+            f"got {len(unique_chains)} chains."
+        )
+
+    full_map: dict[str, str] = {}
+    remapped: dict[str, str] = {}
+    used: set[str] = set()
+
+    # Pass 1: preserve existing valid 1-char chains directly so they never move or collide
+    for ch in unique_chains:
+        if len(ch) == 1 and ch in _PDBQT_CHAIN_ALPHABET:
+            full_map[ch] = ch
+            used.add(ch)
+
+    # Pass 2: deterministically assign unused 1-char IDs for multi-char or non-standard chains
+    for ch in sorted(c for c in unique_chains if c not in full_map):
+        candidate: str | None = None
+        if ch and ch[0] in _PDBQT_CHAIN_ALPHABET and ch[0] not in used:
+            candidate = ch[0]
+        else:
+            candidate = next((c for c in _PDBQT_CHAIN_ALPHABET if c not in used), None)
+        if candidate is None:
+            raise ValueError(
+                f"PDBQT 1-character chain column exhausted ({len(_PDBQT_CHAIN_ALPHABET)} max); "
+                f"cannot map chain `{ch}` without collision."
+            )
+        full_map[ch] = candidate
+        used.add(candidate)
+        remapped[ch] = candidate
+
+    return full_map, remapped
+
+
+def _format_pdbqt_hetatm_line(
+    *,
+    serial: int,
+    atom_name: str,
+    resname: str,
+    chain_id: str,
+    seqnum: int,
+    icode: str,
+    x: float,
+    y: float,
+    z: float,
+    b_iso: float,
+    charge: float,
+    ad_type: str,
+) -> str:
+    """Format a strictly fixed-width AutoDock4 PDBQT HETATM record, rejecting column overflows."""
+    if not (0 <= serial <= 99999):
+        raise ValueError(
+            f"PDBQT HETATM atom serial {serial} exceeds fixed-width 5-digit column bounds (0..99999)."
+        )
+    if not (-999 <= seqnum <= 9999):
+        raise ValueError(
+            f"PDBQT HETATM residue sequence number {seqnum} for {resname} ({chain_id}) "
+            "exceeds fixed-width 4-character column bounds (-999..9999)."
+        )
+    rn = resname.strip().upper()
+    if not rn or len(rn) > 3:
+        raise ValueError(
+            f"PDBQT HETATM residue name `{resname}` exceeds fixed-width 3-character column limit."
+        )
+    an = atom_name.strip()
+    if not an or len(an) > 4:
+        raise ValueError(
+            f"PDBQT HETATM atom name `{atom_name}` in {rn} ({chain_id}:{seqnum}) exceeds fixed-width 4-character limit."
+        )
+    if len(chain_id) != 1 or chain_id.isspace():
+        raise ValueError(f"PDBQT HETATM chain ID `{chain_id}` must be exactly 1 non-whitespace character.")
+    ic = (icode or " ").strip() or " "
+    if len(ic) != 1:
+        raise ValueError(f"PDBQT HETATM insertion code `{icode}` must be 1 character.")
+    for axis, val in (("x", x), ("y", y), ("z", z)):
+        if not math.isfinite(val) or val <= -999.9995 or val >= 9999.9995:
+            raise ValueError(
+                f"PDBQT HETATM coordinate {axis}={val} for {rn} ({chain_id}:{seqnum}) exceeds 8.3f column bounds."
+            )
+    b_val = float(b_iso) if math.isfinite(b_iso) else 20.0
+    b_val = max(-99.99, min(999.99, b_val))
+    q_val = float(charge) if math.isfinite(charge) else 0.0
+    q_val = max(-9.999, min(9.999, q_val))
+    ad = ad_type.strip()[:2] or "C"
+
+    return (
+        f"HETATM{serial:5d} {an:<4s} {rn:>3s} {chain_id:1s}{seqnum:4d}{ic:1s}   "
+        f"{x:8.3f}{y:8.3f}{z:8.3f}  1.00{b_val:6.2f}    {q_val:+6.3f} {ad:<2s}"
+    )
+
+
 def _het_residues_to_pdbqt_block(
     het_items: list[tuple[str, gemmi.Residue, str]],
     start_serial: int,
@@ -825,23 +935,48 @@ def _het_residues_to_pdbqt_block(
     cif_charges_map: dict[str, dict[str, int]] | None = None,
     env_heavy_coords: np.ndarray | None = None,
     env_polar_coords: np.ndarray | None = None,
+    existing_chains: Iterable[str] | None = None,
+    chain_remap_out: dict[str, str] | None = None,
 ) -> tuple[str, list[str]]:
     """Compile preserved catalytic metals, cofactors, and bridging waters into valid AutoDock4 PDBQT HETATM lines."""
     lines: list[str] = []
     warnings: list[str] = []
     serial = start_serial
 
+    all_chain_names = list(existing_chains or []) + [ch_name for ch_name, _, _ in het_items]
+    chain_map, remapped_chains = _build_pdbqt_chain_map(all_chain_names)
+    if remapped_chains:
+        if chain_remap_out is not None:
+            chain_remap_out.update(remapped_chains)
+        warnings.append(
+            "Remapped multi-character chain ID(s) to collision-free 1-character PDBQT chain IDs: "
+            + ", ".join(f"{src}->{dst}" for src, dst in sorted(remapped_chains.items()))
+        )
+
     for ch_name, res, kind in het_items:
-        resname = res.name.upper()
+        resname = res.name.strip().upper()
         icode = (res.seqid.icode or " ").strip() or " "
         seqnum = int(res.seqid.num)
+        pdbqt_chain = chain_map[(ch_name or "").strip()]
 
         if kind == "metal":
             q, ad_type = PROTECTED_METALS.get(resname, (2.0, resname.capitalize()[:2]))
             for atom in res:
                 lines.append(
-                    f"HETATM{serial:5d} {atom.name.strip():<4s} {resname:>3s} {ch_name[:1]:1s}{seqnum:4d}{icode:1s}   "
-                    f"{atom.pos.x:8.3f}{atom.pos.y:8.3f}{atom.pos.z:8.3f}  1.00{atom.b_iso:6.2f}    {q:+6.3f} {ad_type:<2s}"
+                    _format_pdbqt_hetatm_line(
+                        serial=serial,
+                        atom_name=atom.name,
+                        resname=resname,
+                        chain_id=pdbqt_chain,
+                        seqnum=seqnum,
+                        icode=icode,
+                        x=float(atom.pos.x),
+                        y=float(atom.pos.y),
+                        z=float(atom.pos.z),
+                        b_iso=float(atom.b_iso),
+                        charge=q,
+                        ad_type=ad_type,
+                    )
                 )
                 serial += 1
             continue
@@ -851,15 +986,39 @@ def _het_residues_to_pdbqt_block(
             h_atoms = [a for a in res if a.element.name.upper() == "H"]
             if o_atom is not None:
                 lines.append(
-                    f"HETATM{serial:5d} {o_atom.name.strip():<4s} HOH {ch_name[:1]:1s}{seqnum:4d}{icode:1s}   "
-                    f"{o_atom.pos.x:8.3f}{o_atom.pos.y:8.3f}{o_atom.pos.z:8.3f}  1.00{o_atom.b_iso:6.2f}    -0.834 OA"
+                    _format_pdbqt_hetatm_line(
+                        serial=serial,
+                        atom_name=o_atom.name,
+                        resname="HOH",
+                        chain_id=pdbqt_chain,
+                        seqnum=seqnum,
+                        icode=icode,
+                        x=float(o_atom.pos.x),
+                        y=float(o_atom.pos.y),
+                        z=float(o_atom.pos.z),
+                        b_iso=float(o_atom.b_iso),
+                        charge=-0.834,
+                        ad_type="OA",
+                    )
                 )
                 serial += 1
                 if h_atoms:
                     for ha in h_atoms[:2]:
                         lines.append(
-                            f"HETATM{serial:5d} {ha.name.strip():<4s} HOH {ch_name[:1]:1s}{seqnum:4d}{icode:1s}   "
-                            f"{ha.pos.x:8.3f}{ha.pos.y:8.3f}{ha.pos.z:8.3f}  1.00{ha.b_iso:6.2f}    +0.417 HD"
+                            _format_pdbqt_hetatm_line(
+                                serial=serial,
+                                atom_name=ha.name,
+                                resname="HOH",
+                                chain_id=pdbqt_chain,
+                                seqnum=seqnum,
+                                icode=icode,
+                                x=float(ha.pos.x),
+                                y=float(ha.pos.y),
+                                z=float(ha.pos.z),
+                                b_iso=float(ha.b_iso),
+                                charge=0.417,
+                                ad_type="HD",
+                            )
                         )
                         serial += 1
                 else:
@@ -868,8 +1027,20 @@ def _het_residues_to_pdbqt_block(
                     h_coords = _synthesize_clash_free_water_hs(o_pt, env_heavy_coords, env_polar_coords)
                     for hi, (hx, hy, hz) in enumerate(h_coords, start=1):
                         lines.append(
-                            f"HETATM{serial:5d} H{hi:<3d} HOH {ch_name[:1]:1s}{seqnum:4d}{icode:1s}   "
-                            f"{hx:8.3f}{hy:8.3f}{hz:8.3f}  1.00{o_atom.b_iso:6.2f}    +0.417 HD"
+                            _format_pdbqt_hetatm_line(
+                                serial=serial,
+                                atom_name=f"H{hi}",
+                                resname="HOH",
+                                chain_id=pdbqt_chain,
+                                seqnum=seqnum,
+                                icode=icode,
+                                x=hx,
+                                y=hy,
+                                z=hz,
+                                b_iso=float(o_atom.b_iso),
+                                charge=0.417,
+                                ad_type="HD",
+                            )
                         )
                         serial += 1
             continue
@@ -950,14 +1121,38 @@ def _het_residues_to_pdbqt_block(
             else:
                 q, ad_type = rd_charges.get(ai, 0.0), el[:2]
             cof_lines.append(
-                f"HETATM{serial:5d} {atom.name.strip():<4s} {resname:>3s} {ch_name[:1]:1s}{seqnum:4d}{icode:1s}   "
-                f"{atom.pos.x:8.3f}{atom.pos.y:8.3f}{atom.pos.z:8.3f}  1.00{atom.b_iso:6.2f}    {q:+6.3f} {ad_type:<2s}"
+                _format_pdbqt_hetatm_line(
+                    serial=serial,
+                    atom_name=atom.name,
+                    resname=resname,
+                    chain_id=pdbqt_chain,
+                    seqnum=seqnum,
+                    icode=icode,
+                    x=float(atom.pos.x),
+                    y=float(atom.pos.y),
+                    z=float(atom.pos.z),
+                    b_iso=float(atom.b_iso),
+                    charge=q,
+                    ad_type=ad_type,
+                )
             )
             serial += 1
         for hname, hx, hy, hz, hq in added_polar_hs:
             cof_lines.append(
-                f"HETATM{serial:5d} {hname:<4s} {resname:>3s} {ch_name[:1]:1s}{seqnum:4d}{icode:1s}   "
-                f"{hx:8.3f}{hy:8.3f}{hz:8.3f}  1.00 20.00    {hq:+6.3f} HD"
+                _format_pdbqt_hetatm_line(
+                    serial=serial,
+                    atom_name=hname,
+                    resname=resname,
+                    chain_id=pdbqt_chain,
+                    seqnum=seqnum,
+                    icode=icode,
+                    x=hx,
+                    y=hy,
+                    z=hz,
+                    b_iso=20.0,
+                    charge=hq,
+                    ad_type="HD",
+                )
             )
             serial += 1
         lines.extend(cof_lines)
@@ -1600,6 +1795,8 @@ def prepare_receptor(
         dtype=float,
     ) if len(clean_model) > 0 else np.zeros((0, 3))
     env_polar = np.asarray(polar_prot_pts, dtype=float) if polar_prot_pts else np.zeros((0, 3))
+    pdbqt_chain_remap: dict[str, str] = {}
+    existing_chain_names = [c.name for c in poly_model] + [c.name for c in clean_model]
     het_block, het_warns = _het_residues_to_pdbqt_block(
         preserved_hets,
         start_serial=len(atom_lines) + 1,
@@ -1607,6 +1804,8 @@ def prepare_receptor(
         cif_charges_map=cif_charges_map,
         env_heavy_coords=env_heavy,
         env_polar_coords=env_polar,
+        existing_chains=existing_chain_names,
+        chain_remap_out=pdbqt_chain_remap,
     )
     prep_warnings.extend(het_warns)
     if het_block:
@@ -1637,6 +1836,7 @@ def prepare_receptor(
         "extracted_ligands": [x.to_dict() for x in extracted_ligands],
         "protonation_table": protonation_table,
         "flex_residues_applied": flex_applied,
+        "pdbqt_chain_remap": pdbqt_chain_remap,
         "meeko_valid_monomers": len(poly.get_valid_monomers()),
         "meeko_ignored_monomers": ignored,
         "backends": {

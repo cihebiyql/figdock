@@ -15,6 +15,7 @@ import importlib.util
 import math
 import re
 import tempfile
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -243,72 +244,100 @@ def _compute_real_shrake_rupley_dsasa(
     lig_mol_no_h: Chem.Mol,
     prot_coords: np.ndarray,
     prot_elements: list[str],
-) -> float:
-    """Compute genuine Shrake-Rupley buried ligand ΔSASA (A^2) via RDKit `rdFreeSASA.CalcSASA`."""
+    warnings_out: list[str] | None = None,
+) -> float | None:
+    """Compute genuine Shrake-Rupley buried ligand ΔSASA (A^2) via RDKit `rdFreeSASA.CalcSASA`.
+
+    Returns `None` with an explicit warning if SASA calculation fails (never fabricates `0.0`).
+    """
     n_lig = lig_mol_no_h.GetNumAtoms()
     if n_lig == 0 or lig_mol_no_h.GetNumConformers() == 0:
-        return 0.0
+        msg = "rdFreeSASA skipped: ligand has 0 heavy atoms or 0 conformers (buried_dsasa_a2=None)."
+        if warnings_out is not None:
+            warnings_out.append(msg)
+        warnings.warn(msg, RuntimeWarning, stacklevel=2)
+        return None
 
-    # 1. Free ligand SASA (Shrake-Rupley probe radius 1.4 A)
-    lig_copy = Chem.Mol(lig_mol_no_h)
-    lig_copy.UpdatePropertyCache(strict=False)
-    Chem.FastFindRings(lig_copy)
-    lig_radii = list(rdFreeSASA.classifyAtoms(lig_copy))
-    if len(lig_radii) != n_lig or any(r <= 0 for r in lig_radii):
-        lig_radii = [float(_PERIODIC_TABLE.GetRvdw(lig_copy.GetAtomWithIdx(i).GetAtomicNum())) for i in range(n_lig)]
-    opts = rdFreeSASA.SASAOpts(
-        rdFreeSASA.SASAAlgorithm.ShrakeRupley,
-        rdFreeSASA.SASAClassifier.Protor,
-        1.4,
-    )
-    sasa_free = float(rdFreeSASA.CalcSASA(lig_copy, lig_radii, opts=opts))
-
-    if len(prot_coords) == 0:
-        return 0.0
-
-    # 2. Pocket complex SASA: combine ligand atoms + receptor heavy atoms within 8.5 A (sufficient for 2*Rvdw + 2*1.4 A)
-    lconf = lig_copy.GetConformer()
-    lig_pts = np.asarray(
-        [[lconf.GetAtomPosition(i).x, lconf.GetAtomPosition(i).y, lconf.GetAtomPosition(i).z] for i in range(n_lig)],
-        dtype=float,
-    )
-    tree = cKDTree(prot_coords)
-    near_sets = tree.query_ball_point(lig_pts, r=8.5)
-    pocket_indices = sorted({int(i) for sub in near_sets for i in sub})
-    if not pocket_indices:
-        return 0.0
-
-    rw = Chem.RWMol()
-    all_coords: list[tuple[float, float, float]] = []
-    all_radii: list[float] = []
-    for i in range(n_lig):
-        z = lig_copy.GetAtomWithIdx(i).GetAtomicNum()
-        rw.AddAtom(Chem.Atom(z))
-        all_coords.append((float(lig_pts[i, 0]), float(lig_pts[i, 1]), float(lig_pts[i, 2])))
-        all_radii.append(float(lig_radii[i]))
-
-    for pi in pocket_indices:
-        el = prot_elements[pi].strip().capitalize()
+    try:
+        # 1. Free ligand SASA (Shrake-Rupley probe radius 1.4 A with explicit van der Waals radii)
+        lig_copy = Chem.Mol(lig_mol_no_h)
+        lig_copy.UpdatePropertyCache(strict=False)
+        Chem.FastFindRings(lig_copy)
         try:
-            z = int(_PERIODIC_TABLE.GetAtomicNumber(el))
-            rvdw = float(_PERIODIC_TABLE.GetRvdw(z))
+            lig_radii = list(rdFreeSASA.classifyAtoms(lig_copy))
         except Exception:
-            z, rvdw = 6, 1.7
-        rw.AddAtom(Chem.Atom(z))
-        all_coords.append((float(prot_coords[pi, 0]), float(prot_coords[pi, 1]), float(prot_coords[pi, 2])))
-        all_radii.append(rvdw)
+            lig_radii = []
+        if len(lig_radii) != n_lig or any((not math.isfinite(r) or r <= 0.0) for r in lig_radii):
+            lig_radii = [
+                float(_PERIODIC_TABLE.GetRvdw(lig_copy.GetAtomWithIdx(i).GetAtomicNum()))
+                for i in range(n_lig)
+            ]
+        # Radii are supplied explicitly; use default SASAOpts (ShrakeRupley + OONS, 1.4 A) to avoid PDB-only Protor assumptions
+        opts = rdFreeSASA.SASAOpts(
+            rdFreeSASA.SASAAlgorithm.ShrakeRupley,
+            rdFreeSASA.SASAClassifier.OONS,
+            1.4,
+        )
+        sasa_free = float(rdFreeSASA.CalcSASA(lig_copy, lig_radii, opts=opts))
+        if not math.isfinite(sasa_free):
+            raise ValueError(f"Non-finite free-ligand SASA: {sasa_free}")
 
-    cpx = rw.GetMol()
-    conf = Chem.Conformer(cpx.GetNumAtoms())
-    for idx, (x, y, z) in enumerate(all_coords):
-        conf.SetAtomPosition(idx, Point3D(x, y, z))
-    cpx.AddConformer(conf, assignId=True)
-    cpx.UpdatePropertyCache(strict=False)
-    Chem.FastFindRings(cpx)
+        if len(prot_coords) == 0:
+            return 0.0
 
-    rdFreeSASA.CalcSASA(cpx, all_radii, opts=opts)
-    sasa_bound = sum(float(cpx.GetAtomWithIdx(i).GetProp("SASA")) for i in range(n_lig))
-    return round(max(0.0, sasa_free - sasa_bound), 2)
+        # 2. Pocket complex SASA: combine ligand atoms + receptor heavy atoms within 8.5 A (sufficient for 2*Rvdw + 2*1.4 A)
+        lconf = lig_copy.GetConformer()
+        lig_pts = np.asarray(
+            [[lconf.GetAtomPosition(i).x, lconf.GetAtomPosition(i).y, lconf.GetAtomPosition(i).z] for i in range(n_lig)],
+            dtype=float,
+        )
+        tree = cKDTree(prot_coords)
+        near_sets = tree.query_ball_point(lig_pts, r=8.5)
+        pocket_indices = sorted({int(i) for sub in near_sets for i in sub})
+        if not pocket_indices:
+            return 0.0
+
+        rw = Chem.RWMol()
+        all_coords: list[tuple[float, float, float]] = []
+        all_radii: list[float] = []
+        for i in range(n_lig):
+            z = lig_copy.GetAtomWithIdx(i).GetAtomicNum()
+            rw.AddAtom(Chem.Atom(z))
+            all_coords.append((float(lig_pts[i, 0]), float(lig_pts[i, 1]), float(lig_pts[i, 2])))
+            all_radii.append(float(lig_radii[i]))
+
+        for pi in pocket_indices:
+            el = prot_elements[pi].strip().capitalize()
+            try:
+                z = int(_PERIODIC_TABLE.GetAtomicNumber(el))
+                rvdw = float(_PERIODIC_TABLE.GetRvdw(z))
+            except Exception:
+                z, rvdw = 6, 1.7
+            if not math.isfinite(rvdw) or rvdw <= 0.0:
+                rvdw = 1.7
+            rw.AddAtom(Chem.Atom(z))
+            all_coords.append((float(prot_coords[pi, 0]), float(prot_coords[pi, 1]), float(prot_coords[pi, 2])))
+            all_radii.append(rvdw)
+
+        cpx = rw.GetMol()
+        conf = Chem.Conformer(cpx.GetNumAtoms())
+        for idx, (x, y, z) in enumerate(all_coords):
+            conf.SetAtomPosition(idx, Point3D(x, y, z))
+        cpx.AddConformer(conf, assignId=True)
+        cpx.UpdatePropertyCache(strict=False)
+        Chem.FastFindRings(cpx)
+
+        rdFreeSASA.CalcSASA(cpx, all_radii, opts=opts)
+        sasa_bound = sum(float(cpx.GetAtomWithIdx(i).GetProp("SASA")) for i in range(n_lig))
+        if not math.isfinite(sasa_bound):
+            raise ValueError(f"Non-finite bound-ligand SASA: {sasa_bound}")
+        return round(max(0.0, sasa_free - sasa_bound), 2)
+    except Exception as exc:
+        msg = f"rdFreeSASA Shrake-Rupley calculation failed ({type(exc).__name__}: {exc}); returning buried_dsasa_a2=None."
+        if warnings_out is not None:
+            warnings_out.append(msg)
+        warnings.warn(msg, RuntimeWarning, stacklevel=2)
+        return None
 
 
 def _angle_deg(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:
@@ -328,20 +357,28 @@ def compute_interface_metrics(pose_sdf: str | Path, receptor_path: str | Path) -
     p_safe = validate_safe_path(pose_sdf, must_exist=True, allowed_suffixes={".sdf", ".mol"})
     r_safe = validate_safe_path(receptor_path, must_exist=True, allowed_suffixes={".pdb", ".cif", ".mmcif"})
 
-    mols_h = safe_read_sdf(p_safe, remove_hs=False, sanitize=True)
+    iface_warnings: list[str] = []
+    try:
+        mols_h = safe_read_sdf(p_safe, remove_hs=False, sanitize=True)
+    except Exception as exc:
+        iface_warnings.append(f"Interface metrics skipped: failed to read ligand SDF ({type(exc).__name__}: {exc}).")
+        mols_h = []
     mol_h = next((m for m in mols_h if m is not None), None)
     if mol_h is None or mol_h.GetNumConformers() == 0:
+        if not iface_warnings:
+            iface_warnings.append("Interface metrics skipped: ligand SDF had no valid 3D conformer.")
         return {
             "interface_hbonds": 0,
             "min_protein_dist_a": None,
             "contact_atoms_4a": 0,
-            "buried_dsasa_a2": 0.0,
+            "buried_dsasa_a2": None,
             "sasa_method": "rdFreeSASA_ShrakeRupley",
             "metal_contacts": [],
             "metal_chelation_count": 0,
             "min_metal_dist_a": None,
             "metal_clash_detected": False,
             "metal_clashes": [],
+            "warnings": iface_warnings,
         }
 
     mol_no_h = Chem.RemoveHs(mol_h)
@@ -372,43 +409,62 @@ def compute_interface_metrics(pose_sdf: str | Path, receptor_path: str | Path) -
             lig_acceptors.append(d_pt)
 
     # Parse receptor heavy atoms + polar donors (bonded H within 1.25 A) & acceptors + metal centers
-    st = gemmi.read_structure(str(r_safe))
-    prot_coords_list: list[list[float]] = []
-    prot_elements: list[str] = []
-    prot_h_pts: list[list[float]] = []
-    prot_polar_list: list[tuple[np.ndarray, str]] = []
-    rec_metals: list[tuple[np.ndarray, str, str]] = []
-    for chain in st[0]:
-        for res in chain:
-            if res.is_water():
-                continue
-            for atom in res:
-                el = atom.element.name.upper()
-                pt = [float(atom.pos.x), float(atom.pos.y), float(atom.pos.z)]
-                if el in ("H", "D"):
-                    prot_h_pts.append(pt)
-                    continue
-                prot_coords_list.append(pt)
-                prot_elements.append(el)
-                if el in ("N", "O", "S"):
-                    prot_polar_list.append((np.asarray(pt, dtype=float), el))
-                if el in _METAL_ELEMENTS:
-                    ic = (res.seqid.icode or "").strip()
-                    rid = f"{chain.name}:{int(res.seqid.num)}{ic}"
-                    rec_metals.append((np.asarray(pt, dtype=float), el, f"{rid}:{res.name.upper()}"))
-
-    if not prot_coords_list:
+    try:
+        st = gemmi.read_structure(str(r_safe))
+    except Exception as exc:
+        iface_warnings.append(f"Interface metrics skipped: failed to parse receptor structure ({type(exc).__name__}: {exc}).")
         return {
             "interface_hbonds": 0,
             "min_protein_dist_a": None,
             "contact_atoms_4a": 0,
-            "buried_dsasa_a2": 0.0,
+            "buried_dsasa_a2": None,
             "sasa_method": "rdFreeSASA_ShrakeRupley",
             "metal_contacts": [],
             "metal_chelation_count": 0,
             "min_metal_dist_a": None,
             "metal_clash_detected": False,
             "metal_clashes": [],
+            "warnings": iface_warnings,
+        }
+    prot_coords_list: list[list[float]] = []
+    prot_elements: list[str] = []
+    prot_h_pts: list[list[float]] = []
+    prot_polar_list: list[tuple[np.ndarray, str]] = []
+    rec_metals: list[tuple[np.ndarray, str, str]] = []
+    if len(st) > 0:
+        for chain in st[0]:
+            for res in chain:
+                if res.is_water():
+                    continue
+                for atom in res:
+                    el = atom.element.name.upper()
+                    pt = [float(atom.pos.x), float(atom.pos.y), float(atom.pos.z)]
+                    if el in ("H", "D"):
+                        prot_h_pts.append(pt)
+                        continue
+                    prot_coords_list.append(pt)
+                    prot_elements.append(el)
+                    if el in ("N", "O", "S"):
+                        prot_polar_list.append((np.asarray(pt, dtype=float), el))
+                    if el in _METAL_ELEMENTS:
+                        ic = (res.seqid.icode or "").strip()
+                        rid = f"{chain.name}:{int(res.seqid.num)}{ic}"
+                        rec_metals.append((np.asarray(pt, dtype=float), el, f"{rid}:{res.name.upper()}"))
+
+    if not prot_coords_list:
+        iface_warnings.append("Receptor structure contained 0 non-water heavy atoms; interface metrics unavailable.")
+        return {
+            "interface_hbonds": 0,
+            "min_protein_dist_a": None,
+            "contact_atoms_4a": 0,
+            "buried_dsasa_a2": None,
+            "sasa_method": "rdFreeSASA_ShrakeRupley",
+            "metal_contacts": [],
+            "metal_chelation_count": 0,
+            "min_metal_dist_a": None,
+            "metal_clash_detected": False,
+            "metal_clashes": [],
+            "warnings": iface_warnings,
         }
 
     prot_coords = np.asarray(prot_coords_list, dtype=float)
@@ -510,7 +566,7 @@ def compute_interface_metrics(pose_sdf: str | Path, receptor_path: str | Path) -
         metal_clashes.sort(key=lambda c: c["distance_a"])
 
     metal_clash = len(metal_clashes) > 0
-    dsasa = _compute_real_shrake_rupley_dsasa(mol_no_h, prot_coords, prot_elements)
+    dsasa = _compute_real_shrake_rupley_dsasa(mol_no_h, prot_coords, prot_elements, warnings_out=iface_warnings)
     return {
         "interface_hbonds": int(hbond_count),
         "hbond_mode": "explicit_h_angle_120deg",
@@ -523,6 +579,7 @@ def compute_interface_metrics(pose_sdf: str | Path, receptor_path: str | Path) -
         "min_metal_dist_a": metal_contacts[0]["distance_a"] if metal_contacts else None,
         "metal_clash_detected": metal_clash,
         "metal_clashes": metal_clashes,
+        "warnings": iface_warnings,
     }
 
 
@@ -541,8 +598,22 @@ def run_posebusters_gate(
     r_safe = validate_safe_path(receptor_path, must_exist=True, allowed_suffixes={".pdb", ".cif", ".mmcif"})
     ref_safe = validate_safe_path(ref_sdf, must_exist=True, allowed_suffixes={".sdf", ".mol", ".pdb"}) if ref_sdf else None
 
-    mols = safe_read_sdf(p_safe, remove_hs=False, sanitize=True)
-    pose_mol = next((m for m in mols if m is not None), None)
+    try:
+        mols = safe_read_sdf(p_safe, remove_hs=False, sanitize=True)
+        pose_mol = next((m for m in mols if m is not None), None)
+    except Exception as exc:
+        return {
+            "pb_valid": False,
+            "pb_pass_count": 0,
+            "pb_total_checks": 0,
+            "pb_pass_ratio": 0.0,
+            "pb_failed_checks": [f"ligand_rdkit_load_failed:{type(exc).__name__}"],
+            "pb_not_evaluated_checks": ["all_checks_ligand_load_failed"],
+            "checks": {},
+            "config": "dock",
+            "engine": "posebusters",
+            "error": str(exc),
+        }
     if pose_mol is None:
         return {
             "pb_valid": False,
@@ -550,17 +621,35 @@ def run_posebusters_gate(
             "pb_total_checks": 0,
             "pb_pass_ratio": 0.0,
             "pb_failed_checks": ["rdkit_sanitization_failed"],
-            "pb_not_evaluated_checks": [],
+            "pb_not_evaluated_checks": ["all_checks_ligand_load_failed"],
             "checks": {},
+            "config": "dock",
             "engine": "posebusters",
         }
 
-    if r_safe.suffix.lower() in (".cif", ".mmcif"):
-        rec_pdb_str = gemmi.read_structure(str(r_safe)).make_pdb_string()
-    else:
-        rec_pdb_str = r_safe.read_text(encoding="utf-8", errors="replace")
-    rec_mol = Chem.MolFromPDBBlock(rec_pdb_str, removeHs=False, sanitize=False)
-    if rec_mol is None:
+    try:
+        if r_safe.suffix.lower() in (".cif", ".mmcif"):
+            rec_st = gemmi.read_structure(str(r_safe))
+            if len(rec_st) == 0:
+                raise ValueError("Receptor mmCIF contains 0 models.")
+            rec_pdb_str = rec_st.make_pdb_string()
+        else:
+            rec_pdb_str = r_safe.read_text(encoding="utf-8", errors="replace")
+        rec_mol = Chem.MolFromPDBBlock(rec_pdb_str, removeHs=False, sanitize=False)
+    except Exception as exc:
+        return {
+            "pb_valid": False,
+            "pb_pass_count": 0,
+            "pb_total_checks": 0,
+            "pb_pass_ratio": 0.0,
+            "pb_failed_checks": [f"receptor_parse_failed:{type(exc).__name__}"],
+            "pb_not_evaluated_checks": ["all_checks_receptor_parse_failed"],
+            "checks": {},
+            "config": "dock",
+            "engine": "posebusters",
+            "error": str(exc),
+        }
+    if rec_mol is None or rec_mol.GetNumAtoms() == 0:
         return {
             "pb_valid": False,
             "pb_pass_count": 0,
@@ -615,6 +704,9 @@ def run_posebusters_gate(
                 # Preserve NaN / None / unevaluated checks in the denominator (NEVER silently shrink pb_total_checks!)
                 checks[col_s] = None
                 not_evaluated.append(col_s)
+    else:
+        failed.append("posebusters_empty_result")
+        not_evaluated.append("all_checks_empty_result")
 
     total = len(checks)
     passed = sum(1 for v in checks.values() if v is True)
@@ -902,7 +994,27 @@ def validate_and_rank_poses(
                             f"PoseBusters gate failed closed (pb_valid=False) for `{item.get('ligand_id', 'pose')}`: "
                             f"{type(exc).__name__}: {exc}"
                         )
-                    iface = compute_interface_metrics(sdf_p, eval_rec)
+                    try:
+                        iface = compute_interface_metrics(sdf_p, eval_rec)
+                        for iw in iface.get("warnings") or []:
+                            ranking_warnings.append(f"`{item.get('ligand_id', 'pose')}`: {iw}")
+                    except Exception as exc:
+                        iface = {
+                            "interface_hbonds": 0,
+                            "min_protein_dist_a": None,
+                            "contact_atoms_4a": 0,
+                            "buried_dsasa_a2": None,
+                            "sasa_method": "rdFreeSASA_ShrakeRupley",
+                            "metal_chelation_count": 0,
+                            "min_metal_dist_a": None,
+                            "metal_clash_detected": False,
+                            "metal_contacts": [],
+                            "metal_clashes": [],
+                        }
+                        ranking_warnings.append(
+                            f"Interface metrics failed for `{item.get('ligand_id', 'pose')}` ({type(exc).__name__}: {exc}); "
+                            "buried_dsasa_a2 set to None."
+                        )
                     item.update(
                         {
                             "pb_valid": pb["pb_valid"],

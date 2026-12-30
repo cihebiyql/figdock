@@ -3,6 +3,32 @@
 All notable changes to **FigDock** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-30
+
+### Added
+- **Read-Only AssayLink Dry-Wet SAR Calibration (`calibrate-sar` / `POST /api/sar/calibrate` / `calibrate_sar` MCP tool)**:
+  - Ingests `assaylink.figmol_wetlab_overlay.v1` JSON, `assaylink_summary.csv`, or generic `Kd`/`Ki`/`IC50`/`EC50` CSV/TSV tables with strict modality separation (never pooling thermodynamic `Kd`, competitive `Ki`, apparent `IC50`/`EC50`, or bare `XC50_UNSPECIFIED`).
+  - Supports inline molar units (`fM`–`M`), explicit left/right censored qualifiers (`>`, `<`, `>=`, `<=`, `≥`, `≤`), AssayLink `overall_qc`/`qc_status` fail-closed gating (preserving `WARN`), `kd_method` (`steady_state`/`equilibrium`) and `k_off_status`/`kd_nm_upper_bound` kinetic gates, modality-aware active potency thresholds (`active_kd_nm`, `active_ki_nm`, `active_xc50_nm`), tie-aware Fawcett ROC-AUC & EF@10%/20%, Spearman ρ / Pearson r / RMSE, and dual scatter + ROC SVG export.
+- **Metalloenzyme Coordination Geometry QC & 6th CC0 Benchmark (`1AZM`)**:
+  - Added `1AZM` (Human Carbonic Anhydrase II + `AZM` + catalytic `ZN²⁺`) to the bundled CC0 benchmark suite (6 total complexes).
+  - General-purpose coordination geometry audit (`audit_metal_coordination`) for `ZN/FE/MG/CA/MN/CU/NI/CO` computing coordination number, bond lengths, L–M–L angles, τ4/τ5 geometry classification, `strict_metal_qc` gating, and automatic metal-coordinating His (`HID`/`HIE`) / Cys (`CYM`) protonation locks with `--noopt`/`-NOFLIP` protection.
+- **High-Flexibility / Macrocycle Multi-Conformer Sampling & Non-Destructive MedChem Quarantine**:
+  - Added `--num-conformers`, `--high-flex`, `--exclude-pains`, `--exclude-brenk`, and `--exclude-warheads` to ligand preparation with zero silent drops (`filtered_out_variants[]` & `rejected_ligands[]`).
+- **SHA-256 Sealed Remote Bundle Collection & GPU Profiles**:
+  - Added `figdock collect-bundle`, `POST /api/bundles/collect`, and `collect_remote_bundle` MCP tool verifying `outputs/outputs.sha256` seals before ingesting returned HPC/Slurm poses, plus explicit GPU profiles (`cpu`, `rtx3080`, `rtx4090`, `a100`).
+- **OpenFE Cycle-Closure Audit & Iso-Charge Sub-Network Partitioning**:
+  - Added `mst_cycle_closure` topology, thermodynamic cycle-closure hysteresis auditing in `import_openfe_gather` (supporting both `--report dg` and `--report ddg`, `kJ/mol -> kcal/mol` conversion, and `None` absent uncertainty instead of fabricated `0.0`), and `--partition-by-charge` iso-charge sub-network export.
+- **Expanded Interfaces, Static Interactive Showcase & GEO/SEO Assets**:
+  - Expanded CLI to **14 commands**, MCP server to **16 tools**, and local Studio API to **21 routes** (including interactive 3D `PocketCanvas3D` box preview and Stage 1–5 workflows).
+  - Published zero-CDN editorial static showcase under `site/` (GitHub Pages) with 5 verified local screenshots, `og-card.png` (`1280×640`), `robots.txt`, `sitemap.xml`, Schema.org JSON-LD `@graph`, and 4-way byte-identical `llms.txt`.
+
+### Changed & Hardened
+- **Scale-Separated Consensus Ranking (`validation_rank.py`)**: Replaced neutral 0.5 missing-metric imputation with conservative evidence-completeness shrinkage (`evidence_fraction = observed_weight / expected_weight`) and dynamic engine-family weight normalization (`3.0` per active primary engine family) so incomplete poses cannot leapfrog fully evidenced hits.
+- **PoseBusters Fail-Closed Gate & Tri-State Completeness**: Preserves `NaN`/unevaluated check columns in `pb_not_evaluated_checks` and denominator, fails closed on empty DataFrames or malformed `.pdb`/`.cif` receptors without crashing ranking, and hardens `rdFreeSASA.CalcSASA` with explicit property-cache/ring initialization and `None` + warning fallback (never fabricating `0.0` ΔSASA).
+- **Receptor HETATM PDBQT Fixed-Width & Multi-Char Chain Safety (`receptor_prep.py`)**: Rejects fixed-width PDBQT column overflows (`serial > 99999`, `seqnum > 9999`/`< -999`, `len(resname) > 3`, `len(atom_name) > 4`) with explicit `ValueError`, and deterministically remaps colliding multi-character chain IDs into collision-free 1-character PDBQT chain IDs (up to 62 chains) recorded in `prep_diff_report.json` and warnings.
+- **Cross-OS License Gate Determinism & Parser Hardening (`packaging/collect_third_party_notices.py`)**: Eliminates cross-OS/PyPI metadata churn in `THIRD_PARTY_NOTICES.md` while keeping live Python + npm compliance auditing fail-closed; adds `License :: Other/Proprietary License` fail-closed mapping, wider multiline license scanning, FSF LGPL-3.0 preamble handling, and strict SPDX parenthesis/trailing-token validation.
+- **Release Workflow Safety (`.github/workflows/release.yml`)**: Publishes GitHub Release artifacts (`.whl`, `.tar.gz`, and `SHA256SUMS.txt`) independently of PyPI Trusted Publishing, gating `publish-pypi` behind repository variable `vars.ENABLE_PYPI_PUBLISH == 'true'`.
+
 ## [0.1.0] - 2026-12-25
 
 ### Added

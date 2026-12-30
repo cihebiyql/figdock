@@ -6,9 +6,9 @@ This guide documents a 100% reproducible, offline-capable local demonstration of
 
 ---
 
-## Reproducible Local Launch Commands
+## Reproducible Local Launch Commands (`v0.2.0`)
 
-Run each command on its own line (compatible with Windows PowerShell 5.1, Linux Bash, and macOS zsh):
+Install from the [GitHub Release `v0.2.0`](https://github.com/cihebiyql/figdock/releases/tag/v0.2.0) prebuilt wheel (bundles the static Web Studio) or build from a local source checkout. Run each command on its own line (compatible with Windows PowerShell 5.1, Linux Bash, and macOS zsh):
 
 ```bash
 pip install -e ".[dev,prep]"

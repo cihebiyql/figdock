@@ -4,12 +4,13 @@
 
 > **中文简介**：FigDock 是一款完全开源（MIT 协议、零 GPL 运行时依赖与二进制捆绑）、本地优先（`127.0.0.1` 沙箱，支持 `--offline` 离线气隙模式）的分子对接、虚拟筛选与五阶段 CADD 亲和力漏斗工作台，覆盖受体/配体预处理（含金属酶配位几何质控与高柔性大环多构象）、交互式口袋定义、AutoDock Vina / Uni-Dock / Boltz-2 / Chai-1 多引擎编排与 Slurm 远端作业包、PoseBusters 物理硬门控与尺度隔离共识排序、AssayLink 只读干湿实验 SAR 校准、OpenFE RBFE 扰动网络规划及 FigMOL Studio 一键交付，提供本地 Web Studio、14 个 CLI 子命令与 16 个 MCP 工具。
 
-Part of the open-source protein & drug design suite alongside [**FigMOL**](https://cihebiyql.github.io/figmol/) ([GitHub](https://github.com/cihebiyql/figmol) — 3D/2D publication visualization & pose triage), [**SeqClone**](https://cihebiyql.github.io/seqclone/) ([GitHub](https://github.com/cihebiyql/seqclone) — 1D MSA/ESPript & 96/384 batch cloning), and [**AssayLink**](https://cihebiyql.github.io/assaylink/) ([GitHub](https://github.com/cihebiyql/assaylink) — wet-lab binding & kinetics QC).
+Part of the [**FigMOL Open-Source Protein & Drug Design Suite**](https://bio.xueguo.us/) alongside [**FigMOL**](https://cihebiyql.github.io/figmol/) ([GitHub](https://github.com/cihebiyql/figmol) — 3D/2D publication visualization & pose triage), [**SeqClone**](https://cihebiyql.github.io/seqclone/) ([GitHub](https://github.com/cihebiyql/seqclone) — 1D MSA/ESPript & 96/384 batch cloning), and [**AssayLink**](https://cihebiyql.github.io/assaylink/) ([GitHub](https://github.com/cihebiyql/assaylink) — wet-lab binding & kinetics QC).
 
 - **Static Interactive Showcase (GitHub Pages)**: **[https://cihebiyql.github.io/figdock/](https://cihebiyql.github.io/figdock/)** — lightweight interactive static viewer of verified local runs (full AutoDock Vina, Uni-Dock, Boltz-2, Chai-1, PoseBusters v0.6.5, OpenFE & 16-tool MCP computation runs locally on `127.0.0.1`; no fabricated cloud backend).
+- **Latest Release (`v0.2.0`)**: **[GitHub Release `v0.2.0`](https://github.com/cihebiyql/figdock/releases/tag/v0.2.0)** (prebuilt `.whl`, `.tar.gz`, and `SHA256SUMS.txt`).
 
 > **PyPI & Local Runtime Status (Important)**
-> - **PyPI availability**: `figdock` is **not yet published on PyPI** (HTTP 404). Install from source using the commands below.
+> - **PyPI availability**: `figdock` is **not yet published on PyPI** (HTTP 404). Install from the [GitHub Release `v0.2.0` wheel](https://github.com/cihebiyql/figdock/releases/tag/v0.2.0) or from source using the commands below.
 > - **Local-first execution**: The GitHub Pages site (`https://cihebiyql.github.io/figdock/`) is a static interactive showcase only. All real docking, AI co-folding, PoseBusters validation, SAR calibration, and OpenFE jobs execute locally on `127.0.0.1` (or via exported SSH/Slurm bundles) for data privacy with unpublished targets and proprietary compound series.
 
 ---
@@ -32,7 +33,7 @@ Part of the open-source protein & drug design suite alongside [**FigMOL**](https
    - Real `PoseBusters v0.6.5` (BSD-3-Clause) physical/chemical checks with hard gating (demotes invalid poses; unvalidated exports are explicitly marked `NOT_EVALUATED`, never `PASS`).
    - Real Shrake–Rupley buried ligand ΔSASA (`buried_dsasa_a2`) via RDKit `rdFreeSASA.CalcSASA`, donor–acceptor H-bond geometry (`D–H···A ≥ 120°`), metal chelation & clash diagnostics, symmetry-aware heavy-atom RMSD (`CalcRMS`), and Kabsch receptor Cα-aligned Dual-Paradigm Consensus (`<= 2.0 Å`).
    - **SHA-256 Sealed Remote Bundle Collection** (`collect-bundle` / `POST /api/bundles/collect`): verifies `outputs/outputs.sha256` before ingesting returned HPC/Slurm poses without mutating `outputs/`.
-   - Strict unit separation (Vina/Vinardo `kcal/mol`, Boltz-2 `log10(IC50 uM)` proxy, Chai-1 `aggregate_score`, GNINA `CNNscore`) ranked via Pareto frontier + tie-safe average-rank (`scipy.stats.rankdata`) median-imputed ordinal consensus scoring.
+   - Strict unit separation (Vina/Vinardo `kcal/mol`, Boltz-2 `log10(IC50 uM)` proxy, Chai-1 `aggregate_score`, GNINA `CNNscore`) ranked via Pareto frontier + tie-safe average-rank (`scipy.stats.rankdata`) evidence-completeness-shrunk ordinal consensus scoring.
    - **Read-Only AssayLink Dry-Wet SAR Calibration** (`calibrate-sar` / `POST /api/sar/calibrate`): imports `assaylink.figmol_wetlab_overlay.v1` JSON, `assaylink_summary.csv`, or generic `Kd`/`Ki`/`IC50`/`EC50` CSV to correlate docking scores against experimental binding free energy (`ΔG_exp` / `ΔG_app`), respecting QC & censoring gates and emitting Spearman ρ, Pearson r, RMSE, ROC-AUC, EF@10%/20%, and a calibration + ROC SVG.
 5. **Stage 5 · OpenFE (MIT) RBFE Bridge & FigMOL Studio Handoff**:
    - `mst` / `star` / `mst_cycle_closure` RBFE perturbation network planning (real `Kartograf` when installed, honest `rdkit_2d_mcs_fallback` otherwise), thermodynamic cycle-closure audit, optional **iso-charge sub-network partitioning** (`--partition-by-charge`), 3D MCS shared-core alignment, automatic **RED alerts on net charge changes (`Δcharge != 0`) and macrocycle perturbations**, vector topology SVG, `openfe_project/` cluster package (`run_openfe_planned.py` + Slurm/local scripts), and real `openfe gather --report dg` import.
@@ -99,12 +100,20 @@ All 6 bundled structures in [`benchmarks/`](./benchmarks/ATTRIBUTION.md) are pub
 
 ---
 
-## Installation from Source & Local Demo Launch
+## Installation (GitHub Release `v0.2.0` Wheel or Source) & Local Demo Launch
 
-> **Prerequisites**: Python `3.11+` and Node.js `20+` / `22+` (for building the React 19 + Vite static Web Studio).
-> **Note**: Because `figdock` is not yet published on PyPI, install directly from a local source checkout. Commands below are written one command per line so they run cleanly in **Windows PowerShell 5.1**, Linux Bash, and macOS zsh.
+> **Prerequisites**: Python `3.11+` (and Node.js `20+` / `22+` only when rebuilding the React 19 + Vite Studio from source).
+> **Note**: Because `figdock` is not yet published on PyPI (HTTP 404), install from the [GitHub Release `v0.2.0`](https://github.com/cihebiyql/figdock/releases/tag/v0.2.0) prebuilt wheel (which bundles the built static Web Studio and 6 CC0 benchmarks) or from a local source checkout. Commands below are written one command per line so they run cleanly in **Windows PowerShell 5.1**, Linux Bash, and macOS zsh.
 
-### 1. Clone `main`
+### Option A · Install Prebuilt Wheel from GitHub Release `v0.2.0`
+
+```bash
+pip install https://github.com/cihebiyql/figdock/releases/download/v0.2.0/figdock-0.2.0-py3-none-any.whl
+figdock engines
+figdock open --port 8767 --offline
+```
+
+### Option B · Clone `main` & Install from Source
 
 ```bash
 git clone https://github.com/cihebiyql/figdock.git
@@ -232,4 +241,4 @@ figdock-mcp --offline
 python packaging/collect_third_party_notices.py --check
 ```
 
-- **Citation**: Metadata is provided in [`CITATION.cff`](./CITATION.cff) (`date-released` is intentionally left unset until an official tagged release is published).
+- **Citation**: Metadata is provided in [`CITATION.cff`](./CITATION.cff) (`version: "0.2.0"`, `date-released: "2026-12-30"`, MIT License).

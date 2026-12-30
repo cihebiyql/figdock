@@ -52,7 +52,7 @@
         "alternateName": "FigDock Studio",
         "applicationCategory": "ScienceApplication",
         "operatingSystem": "Windows, Linux, macOS",
-        "softwareVersion": "0.1.0",
+        "softwareVersion": "0.2.0",
         "license": "https://opensource.org/licenses/MIT",
         "url": "https://cihebiyql.github.io/figdock/",
         "codeRepository": "https://github.com/cihebiyql/figdock",
@@ -1099,8 +1099,9 @@
   <!-- 4-Suite Open-Source Ecosystem Ribbon -->
   <div class="suite-bar" role="region" aria-label="Open-Source Protein and Drug Design Suite">
     <div class="container suite-bar-inner">
-      <span class="suite-label">Open-Source Protein &amp; Drug Design Suite</span>
+      <span class="suite-label"><a href="https://bio.xueguo.us/" style="color: inherit;">Open-Source Protein &amp; Drug Design Suite</a></span>
       <nav class="suite-links" aria-label="Companion Tools">
+        <a class="suite-chip" href="https://bio.xueguo.us/">Suite Portal</a>
         <a class="suite-chip" href="https://cihebiyql.github.io/figmol/">FigMOL</a>
         <a class="suite-chip" href="https://cihebiyql.github.io/seqclone/">SeqClone</a>
         <a class="suite-chip current" href="https://cihebiyql.github.io/figdock/" aria-current="page">FigDock (Current)</a>
@@ -1115,7 +1116,7 @@
       <a class="brand" href="#top">
         <span class="brand-mark" aria-hidden="true">FD</span>
         <span class="brand-name">FigDock</span>
-        <span class="brand-meta">v0.1.0 · MIT · Zero GPL</span>
+        <span class="brand-meta">v0.2.0 · MIT · Zero GPL</span>
       </a>
       <nav class="nav-links" aria-label="Page Sections">
         <a href="#showcase">Showcase</a>
@@ -1147,7 +1148,8 @@
 
         <div class="hero-actions">
           <a class="btn btn-primary" href="#showcase">Inspect 5-Stage Showcase</a>
-          <a class="btn" href="#install">Install from Source</a>
+          <a class="btn" href="https://github.com/cihebiyql/figdock/releases/tag/v0.2.0" target="_blank" rel="noopener noreferrer">Release v0.2.0</a>
+          <a class="btn" href="#install">Install Wheel / Source</a>
           <a class="btn" href="https://github.com/cihebiyql/figdock" target="_blank" rel="noopener noreferrer">Browse Source on GitHub</a>
           <a class="btn" href="./llms.txt">Read llms.txt</a>
         </div>
@@ -1182,7 +1184,7 @@
         <div class="notice-banner" role="note" aria-label="Static Showcase and Distribution Notice">
           <span class="notice-tag">STATIC INTERACTIVE SHOWCASE</span>
           <div>
-            <strong>No fabricated cloud backend:</strong> This GitHub Pages site previews verified screenshots and metrics captured from a real local <code>127.0.0.1</code> session. Full AutoDock Vina, Uni-Dock, Boltz-2, Chai-1, PoseBusters v0.6.5, OpenFE, and 16-tool MCP computation runs locally on your workstation or Slurm cluster. <strong>PyPI status:</strong> package <code>figdock</code> is not yet published on PyPI (HTTP 404) — install from source below.
+            <strong>No fabricated cloud backend:</strong> This GitHub Pages site previews verified screenshots and metrics captured from a real local <code>127.0.0.1</code> session. Full AutoDock Vina, Uni-Dock, Boltz-2, Chai-1, PoseBusters v0.6.5, OpenFE, and 16-tool MCP computation runs locally on your workstation or Slurm cluster. <strong>Release &amp; PyPI status:</strong> official <a href="https://github.com/cihebiyql/figdock/releases/tag/v0.2.0" target="_blank" rel="noopener noreferrer">GitHub Release <code>v0.2.0</code></a> ships prebuilt <code>.whl</code>, <code>.tar.gz</code>, and <code>SHA256SUMS.txt</code>; package <code>figdock</code> is not yet published on PyPI (HTTP 404) — install from the GitHub Release wheel or source below.
           </div>
         </div>
       </div>
@@ -1678,19 +1680,28 @@ figdock handoff-figmol -r ./demo_run/rec/receptor_clean.cif ./demo_run/vina/top_
     <section class="block" id="install">
       <div class="container">
         <div class="section-head">
-          <h2>Source Installation &amp; Offline Privacy Boundary</h2>
-          <p class="section-note">PyPI package <code>figdock</code> is not yet published (HTTP 404). Install locally from source on Python 3.11+ and Node.js 20+/22+.</p>
+          <h2>GitHub Release v0.2.0 Installation &amp; Offline Privacy Boundary</h2>
+          <p class="section-note">Install from the <a href="https://github.com/cihebiyql/figdock/releases/tag/v0.2.0" target="_blank" rel="noopener noreferrer">GitHub Release <code>v0.2.0</code></a> wheel or from source on Python 3.11+ (PyPI package is not yet published, HTTP 404).</p>
         </div>
 
         <div class="two-col">
           <div class="panel">
-            <h3>Install from Source (Windows PowerShell 5.1 / Linux / macOS)</h3>
+            <h3>Install Wheel or Source (Windows PowerShell 5.1 / Linux / macOS)</h3>
             <p>
-              Commands are formatted one per line (zero <code>&amp;&amp;</code> chaining) so they paste directly into Windows PowerShell 5.1, Bash, or zsh. Because <code>figdock</code> is not yet on PyPI (HTTP 404), install exclusively from this GitHub source checkout.
+              Commands are formatted one per line (zero <code>&amp;&amp;</code> chaining) so they paste directly into Windows PowerShell 5.1, Bash, or zsh. The prebuilt <a href="https://github.com/cihebiyql/figdock/releases/tag/v0.2.0" target="_blank" rel="noopener noreferrer"><code>v0.2.0</code> GitHub Release wheel</a> includes the static Web Studio and all 6 CC0 benchmarks (no Node.js required unless building from source; PyPI is not yet published).
             </p>
+            <div class="cmd-box" style="margin-bottom: 12px;">
+              <div class="cmd-head">
+                <span>Option A · Install Prebuilt Wheel (GitHub Release v0.2.0)</span>
+                <button type="button" class="btn btn-sm js-copy" data-copy-target="cmd-install-wheel">Copy Commands</button>
+              </div>
+              <pre class="cmd-pre" id="cmd-install-wheel">pip install https://github.com/cihebiyql/figdock/releases/download/v0.2.0/figdock-0.2.0-py3-none-any.whl
+figdock engines
+figdock open --port 8767 --offline</pre>
+            </div>
             <div class="cmd-box">
               <div class="cmd-head">
-                <span>Clone, Build Studio &amp; Launch Offline on 127.0.0.1</span>
+                <span>Option B · Clone, Build Studio &amp; Launch Offline on 127.0.0.1</span>
                 <button type="button" class="btn btn-sm js-copy" data-copy-target="cmd-install">Copy Commands</button>
               </div>
               <pre class="cmd-pre" id="cmd-install">git clone https://github.com/cihebiyql/figdock.git
@@ -1736,7 +1747,7 @@ figdock open --port 8767 --offline</pre>
           <div class="panel">
             <h3>BibTeX (Synced with <code>CITATION.cff</code>)</h3>
             <p>
-              Metadata matches <a href="https://github.com/cihebiyql/figdock/blob/main/CITATION.cff" target="_blank" rel="noopener noreferrer"><code>CITATION.cff</code></a> verbatim (<code>version 0.1.0</code>, MIT License).
+              Metadata matches <a href="https://github.com/cihebiyql/figdock/blob/main/CITATION.cff" target="_blank" rel="noopener noreferrer"><code>CITATION.cff</code></a> verbatim (<code>version 0.2.0</code>, released <code>2026-12-30</code>, MIT License).
             </p>
             <div class="cmd-box">
               <div class="cmd-head">
@@ -1746,7 +1757,8 @@ figdock open --port 8767 --offline</pre>
               <pre class="cmd-pre" id="bibtex-code">@software{yu_figdock,
   title   = {FigDock: Open-Source Local-First AI-Native Molecular Docking, Virtual Screening &amp; CADD Affinity Funnel Workbench},
   author  = {Yu, Qiule and {FigDock Contributors}},
-  version = {0.1.0},
+  version = {0.2.0},
+  year    = {2026},
   license = {MIT},
   url     = {https://github.com/cihebiyql/figdock}
 }</pre>
@@ -1825,6 +1837,8 @@ figdock open --port 8767 --offline</pre>
             Static showcase hosted on GitHub Pages with zero external CDN dependencies and zero client tracking.
           </p>
           <div class="footer-doc-links">
+            <a href="https://bio.xueguo.us/" target="_blank" rel="noopener noreferrer">Suite Portal</a>
+            <a href="https://github.com/cihebiyql/figdock/releases/tag/v0.2.0" target="_blank" rel="noopener noreferrer">Release v0.2.0</a>
             <a href="https://github.com/cihebiyql/figdock" target="_blank" rel="noopener noreferrer">GitHub</a>
             <a href="./llms.txt">llms.txt</a>
             <a href="./sitemap.xml">sitemap.xml</a>
@@ -1838,7 +1852,7 @@ figdock open --port 8767 --offline</pre>
       </div>
 
       <div class="footer-bottom">
-        <span>FigDock v0.1.0 · MIT License · Qiule Yu &amp; FigDock Contributors</span>
+        <span>FigDock v0.2.0 · MIT License · Qiule Yu &amp; FigDock Contributors</span>
         <span class="mono">https://cihebiyql.github.io/figdock/</span>
       </div>
     </div>

@@ -13,12 +13,12 @@ Audited directly against `cihebiyql/figdock` (`origin` SSH `git@github.com:ciheb
 | Field | Current Remote Status | Phase A / Phase C Status |
 | :--- | :--- | :--- |
 | Repository | `https://github.com/cihebiyql/figdock` (`PUBLIC`) | Keep public |
-| Default branch | `main` (`b56d41c75f0bdbfa33d4cb46fcbe7da81433143e`, v0.1.0) | Squash-merge prepared branch into `main` in Phase C (cleans internal review codenames from intermediate commit messages) |
+| Default branch | `main` (`2276fbc4`, pre-`v0.2.0` release) | Fast-forward or squash-merge prepared `v0.2.0` branch into `main` before tagging `v0.2.0` |
 | License | `MIT License` (`mit`) | Verified |
 | Description | 235 chars — mentions `14-tool MCP server` and omits AssayLink SAR calibration | Update to 203-char recommended description below |
 | Homepage URL | `""` (empty) | Set to `https://cihebiyql.github.io/figdock/` once GitHub Pages deploys `site/` |
 | GitHub Pages | Not enabled (`HTTP 404`) | Static showcase site built under `site/` (with `.nojekyll`, `og-card.png`, `robots.txt`, `sitemap.xml`, `llms.txt`, and `assets/01..05*.png`); deploy in Phase C |
-| Releases | `0` releases (`latestRelease: null`) | `.github/workflows/release.yml` triggers GitHub Release + PyPI OIDC publish on `tags: v*`; do **not** push a `v*` tag until PyPI Trusted Publishing is ready |
+| Releases | `0` releases (`latestRelease: null`) | `.github/workflows/release.yml` publishes GitHub Release `v0.2.0` (`.whl`, `.tar.gz`, `SHA256SUMS.txt`) independently on `tags: v*`, while gating `publish-pypi` behind repository variable `vars.ENABLE_PYPI_PUBLISH == 'true'` so `v0.2.0` succeeds cleanly before PyPI OIDC is configured |
 | Topics | 10 topics: `autodock-vina`, `boltz2`, `cadd`, `cheminformatics`, `drug-discovery`, `local-first`, `mcp-server`, `molecular-docking`, `openfe`, `posebusters` | Expand up to 20 verified topics below |
 | Custom Social Preview | `usesCustomOpenGraphImage: false` (default GitHub auto-card) | Upload `site/og-card.png` (`1280×640`, chunk-stripped to `IHDR`/`IDAT`/`IEND`) in GitHub Settings → General → Social preview |
 | PyPI (`figdock`) | `HTTP 404` (not published, no name conflict detected at audit time) | Keep source-install instructions until PyPI OIDC publish succeeds |
@@ -84,7 +84,7 @@ All lengths below were programmatically measured with Python `len()` against the
 
 ## 4. GEO / SEO & Static Showcase Assets Implemented & Verified
 
-- **`site/index.html`**: Zero-CDN editorial static interactive showcase (`scientific-web-ui` archival light default + charcoal dark toggle, uniform `1px` borders, zero decorative `border-left:`, explicit image dimensions for `CLS = 0`), 5 switchable Studio stage tabs backed by `site/assets/01..05*.png` (including scrollable tall viewport + zoomable Lightbox for `1440×2222` Stage 4), 4-suite cross-links (`FigMOL`, `SeqClone`, `FigDock`, `AssayLink`), copyable PowerShell 5.1 commands, BibTeX synced verbatim with `CITATION.cff`, and complete same-origin Open Graph + Twitter `summary_large_image` + Schema.org JSON-LD `@graph` (`WebSite` + `SoftwareApplication` + `SoftwareSourceCode`, zero fabricated ratings).
+- **`site/index.html`**: Zero-CDN editorial static interactive showcase (`scientific-web-ui` archival light default + charcoal dark toggle, uniform `1px` borders, zero decorative `border-left:`, explicit image dimensions for `CLS = 0`), 5 switchable Studio stage tabs backed by `site/assets/01..05*.png` (including scrollable tall viewport + zoomable Lightbox for `1440×2222` Stage 4), 4-suite cross-links (`FigMOL`, `SeqClone`, `FigDock`, `AssayLink`) + unified Suite Portal link (`https://bio.xueguo.us/`), `v0.2.0` GitHub Release wheel & PowerShell 5.1-safe source commands, BibTeX synced verbatim with `CITATION.cff` (`version: "0.2.0"`, `date-released: "2026-12-30"`), and complete same-origin Open Graph + Twitter `summary_large_image` + Schema.org JSON-LD `@graph` (`WebSite` + `SoftwareApplication` + `SoftwareSourceCode`, zero fabricated ratings).
 - **`site/og-card.png`**: `1280×640` PNG with only `IHDR`/`IDAT`/`IEND` chunks.
 - **`site/.nojekyll`**: Present (0 bytes) to prevent Jekyll interference on GitHub Pages.
 - **`llms.txt` parity (4-way byte-for-byte identical)**: `llms.txt`, `web/public/llms.txt`, `site/llms.txt`, and built `src/figdock/static_ui/llms.txt`.
@@ -106,6 +106,6 @@ Complete these items during Phase C after merging to `main` and enabling GitHub 
 3. **Google Search Console & Rich Results**:
    - Submit `https://cihebiyql.github.io/figdock/sitemap.xml` in Google Search Console and inspect live URL for indexability and canonical match.
    - Validate JSON-LD with Google Rich Results Test & Schema Markup Validator (zero errors/warnings).
-4. **Future PyPI / Tag Release Hygiene**:
-   - Do **not** push a `v*` tag until PyPI Trusted Publishing (OIDC) is configured for `figdock` (because `.github/workflows/release.yml` automatically triggers GitHub Release + PyPI publish on `tags: v*`).
-   - Only remove the "not yet published on PyPI" notices after `https://pypi.org/pypi/figdock/json` returns `HTTP 200`, and set `date-released` in `CITATION.cff` when tagging the release.
+4. **GitHub Release `v0.2.0` & Future PyPI Hygiene**:
+   - Pushing tag `v0.2.0` runs `build-and-verify` and publishes GitHub Release `v0.2.0` with `.whl`, `.tar.gz`, and `SHA256SUMS.txt` while cleanly skipping `publish-pypi` until repository variable `ENABLE_PYPI_PUBLISH=true` is enabled alongside PyPI Trusted Publishing (OIDC).
+   - `CITATION.cff` is set to `version: "0.2.0"` and `date-released: "2026-12-30"`. Only remove the "not yet published on PyPI" notices after `https://pypi.org/pypi/figdock/json` returns `HTTP 200`.

@@ -4,9 +4,10 @@
 
 - Static Showcase Site (GitHub Pages): https://cihebiyql.github.io/figdock/ (interactive static viewer of verified local runs; full docking, co-folding, PoseBusters, OpenFE & MCP computation runs locally on `127.0.0.1`, with no cloud backend)
 - Repository: https://github.com/cihebiyql/figdock
-- Companion Open-Source Suite: FigMOL (https://cihebiyql.github.io/figmol/), SeqClone (https://cihebiyql.github.io/seqclone/), FigDock (https://cihebiyql.github.io/figdock/), AssayLink (https://cihebiyql.github.io/assaylink/)
+- Latest Release (`v0.2.0`): https://github.com/cihebiyql/figdock/releases/tag/v0.2.0 (prebuilt `.whl`, `.tar.gz` & `SHA256SUMS.txt`)
+- Companion Open-Source Suite: Suite Portal (https://bio.xueguo.us/), FigMOL (https://cihebiyql.github.io/figmol/), SeqClone (https://cihebiyql.github.io/seqclone/), FigDock (https://cihebiyql.github.io/figdock/), AssayLink (https://cihebiyql.github.io/assaylink/)
 - License: MIT (zero GPL runtime dependencies or bundled binaries)
-- Package version: `0.1.0` (PyPI package `figdock` is not yet published — HTTP 404; install from source)
+- Package version: `0.2.0` (official GitHub Release `v0.2.0`; PyPI package `figdock` is not yet published — HTTP 404; install from GitHub Release wheel or source)
 - Privacy & Offline Boundary: Local-first on `127.0.0.1` (`--offline` / `FIGDOCK_OFFLINE=1` air-gap mode and `FIGDOCK_ALLOWED_ROOTS` workspace jail supported). Local `.cif`/`.pdb`/`.sdf`/SMILES workflows never transmit data externally; outbound HTTP requests occur only to `files.rcsb.org` when a user explicitly supplies a 4-character RCSB PDB ID and are fully blocked under `--offline`.
 
 ## Five-Stage CADD Affinity Funnel

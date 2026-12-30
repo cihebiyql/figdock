@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "figdock"
-version = "0.1.0"
+version = "0.2.0"
 description = "Open-source local-first AI-native molecular docking, virtual screening & CADD affinity funnel workbench with 16-tool MCP server (MIT, zero GPL)"
 readme = "README.md"
 license = "MIT"
@@ -134,6 +134,8 @@ include = [
     "CONTRIBUTING.md",
     "SECURITY.md",
     "llms.txt",
+    "docs/SHOWCASE.md",
+    "docs/TRIAGE_SIDECAR_SCHEMA.md",
     "pyproject.toml",
 ]
 exclude = [

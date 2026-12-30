@@ -15,6 +15,7 @@ Enforces `packaging/license_ci_policy.json` across:
 from __future__ import annotations
 
 import argparse
+import difflib
 import importlib.metadata as importlib_metadata
 import json
 import re
@@ -155,6 +156,7 @@ TROVE_TO_SPDX = {
     "License :: Public Domain": "CC0-1.0",
     "License :: CC0 1.0 Universal (CC0 1.0) Public Domain Dedication": "CC0-1.0",
     "License :: The Unlicense (Unlicense)": "Unlicense",
+    "License :: Other/Proprietary License": "Proprietary",
 }
 
 
@@ -268,7 +270,7 @@ def _canonicalize_single_token(token: str) -> str:
         return "BSD-3-Clause-Clear"
     if up in ("0BSD", "BSD-0-CLAUSE"):
         return "0BSD"
-    if up in ("ISC", "ISC LICENSE", "ISC LICENSE (ISCL)"):
+    if up in ("ISC", "ISCL", "ISC LICENSE", "ISC LICENSE (ISCL)"):
         return "ISC"
     if up in ("MPL-2.0", "MPL 2.0", "MOZILLA PUBLIC LICENSE 2.0", "MOZILLA PUBLIC LICENSE 2.0 (MPL 2.0)"):
         return "MPL-2.0"
@@ -328,7 +330,7 @@ def _tokenize_spdx(expr: str) -> list[str]:
             continue
         j = i
         while j < n and expr[j] not in "()":
-            m = re.match(r"\s+(AND|OR)\s+", expr[j:], flags=re.IGNORECASE)
+            m = re.match(r"\s+(AND|OR)(?:\s+|$)", expr[j:], flags=re.IGNORECASE)
             if m and j > i:
                 break
             j += 1
@@ -345,7 +347,12 @@ def _tokenize_spdx(expr: str) -> list[str]:
 
 
 def evaluate_spdx_expression(expr: str, policy: dict[str, Any]) -> tuple[str, str]:
-    """Evaluate a compound SPDX expression against policy (`OR` -> best branch, `AND` -> worst branch)."""
+    """Evaluate a compound SPDX expression against policy (`OR` -> best branch, `AND` -> worst branch).
+
+    Strictly validates balanced parentheses, complete binary operators, and zero trailing unconsumed tokens
+    (while safely accepting parenthetical license aliases such as `Python Software Foundation License (BSD-like)`
+    under worst-case `AND` semantics).
+    """
     cleaned = (expr or "").strip()
     if not cleaned:
         return "denied", "NO-LICENSE"
@@ -361,46 +368,95 @@ def evaluate_spdx_expression(expr: str, policy: dict[str, Any]) -> tuple[str, st
     if not tokens:
         return "denied", "NO-LICENSE"
 
+    # Pre-check balanced parentheses (reject empty `()` or unmatched parens fail-closed)
+    depth = 0
+    for idx, tok in enumerate(tokens):
+        if tok == "(":
+            depth += 1
+            if idx + 1 < len(tokens) and tokens[idx + 1] == ")":
+                return "denied", cleaned
+        elif tok == ")":
+            depth -= 1
+            if depth < 0:
+                return "denied", cleaned
+    if depth != 0:
+        return "denied", cleaned
+
     rank = {"green": 3, "yellow": 2, "unknown": 1, "denied": 0}
     pos = 0
+    syntax_error = False
 
     def parse_or() -> str:
-        nonlocal pos
+        nonlocal pos, syntax_error
         left = parse_and()
         while pos < len(tokens) and tokens[pos] == "OR":
             pos += 1
+            if pos >= len(tokens):
+                syntax_error = True
+                return "denied"
             right = parse_and()
             left = left if rank[left] >= rank[right] else right
         return left
 
     def parse_and() -> str:
-        nonlocal pos
+        nonlocal pos, syntax_error
         left = parse_atom()
         while pos < len(tokens) and tokens[pos] == "AND":
             pos += 1
+            if pos >= len(tokens):
+                syntax_error = True
+                return "denied"
             right = parse_atom()
             left = left if rank[left] <= rank[right] else right
         return left
 
     def parse_atom() -> str:
-        nonlocal pos
+        nonlocal pos, syntax_error
         if pos >= len(tokens):
+            syntax_error = True
             return "denied"
         tok = tokens[pos]
+        if tok in ("AND", "OR", ")"):
+            syntax_error = True
+            return "denied"
         if tok == "(":
             pos += 1
             val = parse_or()
             if pos < len(tokens) and tokens[pos] == ")":
                 pos += 1
-            return val
+                return val
+            syntax_error = True
+            return "denied"
         pos += 1
-        return _classify_atomic_license(tok, green_set, yellow_set, denied_patterns)
+        atom_tier = _classify_atomic_license(tok, green_set, yellow_set, denied_patterns)
+        # Allow a descriptive parenthetical qualifier directly attached to a license name
+        # (e.g. `Python Software Foundation License (BSD-like)`, `The MIT License (MIT)`, `ISC License (ISCL)`),
+        # evaluated strictly under worst-case AND so `MIT (GPL-3.0-only)` or `MIT (Proprietary)` ALWAYS fails closed!
+        if pos < len(tokens) and tokens[pos] == "(":
+            pos += 1
+            qual_tier = parse_or()
+            if pos < len(tokens) and tokens[pos] == ")":
+                pos += 1
+                return atom_tier if rank[atom_tier] <= rank[qual_tier] else qual_tier
+            syntax_error = True
+            return "denied"
+        return atom_tier
 
-    return parse_or(), cleaned
+    result = parse_or()
+    if syntax_error or pos != len(tokens):
+        return "denied", cleaned
+    return result, cleaned
+
+
+_REDLINE_CLASSIFIER_PREFIXES = ("GPL", "AGPL", "SSPL", "PROPRIETARY", "NONCOMMERCIAL")
+
+
+def _is_redline_spdx(spdx: str) -> bool:
+    return spdx.upper().startswith(_REDLINE_CLASSIFIER_PREFIXES)
 
 
 def extract_python_dist_license(meta: Any) -> str:
-    """Extract normalized SPDX license string from a Python distribution's metadata (worst-case on contradictory GPL classifier)."""
+    """Extract normalized SPDX license string from a Python distribution's metadata (fail-closed on GPL/Proprietary)."""
     lexpr = (meta.get("License-Expression") or "").strip()
     if lexpr:
         return lexpr
@@ -420,34 +476,70 @@ def extract_python_dist_license(meta: Any) -> str:
     if is_single_line and first_line and len(first_line) <= 64 and not first_line.lower().startswith("copyright"):
         cand = _canonicalize_single_token(first_line)
         if cand != "UNKNOWN":
-            if mapped_cls and any(x.startswith(("GPL", "AGPL")) for x in mapped_cls):
+            if mapped_cls and any(_is_redline_spdx(x) for x in mapped_cls):
                 return " AND ".join(dict.fromkeys([cand, *mapped_cls]))
             return first_line
 
-    head = re.sub(r"\s+", " ", raw_lic[:600]).upper() if raw_lic else ""
-    if head:
-        if "GNU AFFERO GENERAL PUBLIC LICENSE" in head:
+    # Scan a wide normalized multiline window (up to 2000 chars) covering copyright preambles & primary license text
+    # without misreading bundled compiler runtime appendices (e.g. scipy's libgfortran GCC-exception-3.1 at char 6262+)
+    norm_full = re.sub(r"\s+", " ", raw_lic[:2000]).upper() if raw_lic else ""
+    lead_up = norm_full[:240]
+    if norm_full:
+        if "GNU AFFERO GENERAL PUBLIC LICENSE" in norm_full or re.search(r"\bAGPL(?:[-_ ]?V?3)?\b", norm_full):
             return "AGPL-3.0-only"
-        if "GNU GENERAL PUBLIC LICENSE" in head:
-            return "GPL-3.0-only" if "VERSION 3" in head else "GPL-2.0-only"
-        if "NON-COMMERCIAL" in head or "NONCOMMERCIAL" in head or "ACADEMIC USE ONLY" in head:
+        if "SERVER SIDE PUBLIC LICENSE" in norm_full or re.search(r"\bSSPL(?:[-_ ]?V?1)?\b", norm_full):
+            return "SSPL-1.0"
+        if (
+            "NON-COMMERCIAL" in norm_full
+            or "NONCOMMERCIAL" in norm_full
+            or "ACADEMIC USE ONLY" in norm_full
+            or "CC-BY-NC" in norm_full
+            or "CC BY-NC" in norm_full
+        ):
             return "NonCommercial"
+        if re.search(r"\bPROPRIETARY\b", norm_full):
+            return "Proprietary"
+
+        # Distinguish genuine FSF LGPL documents (whose preamble legitimately references GPLv3) from GPL documents!
+        lgpl_title_m = re.search(r"\bGNU\s+(?:LESSER|LIBRARY)\s+GENERAL\s+PUBLIC\s+LICENSE\b", lead_up)
+        gpl_in_lead_m = re.search(r"\bGNU\s+GENERAL\s+PUBLIC\s+LICENSE\b", lead_up)
+        is_lgpl_titled = bool(
+            lgpl_title_m
+            and (gpl_in_lead_m is None or lgpl_title_m.start() < gpl_in_lead_m.start())
+            and not re.search(r"\bNOT\s+(?:THE\s+)?GNU\s+(?:LESSER|LIBRARY)\s+GENERAL\s+PUBLIC\s+LICENSE\b", lead_up)
+        )
+        if is_lgpl_titled:
+            lgpl_spdx = (
+                "LGPL-3.0-or-later"
+                if ("VERSION 3" in lead_up or re.search(r"\bLGPL[-_ ]?V?3\b", lead_up))
+                else "LGPL-2.1-or-later"
+            )
+            if mapped_cls and any(_is_redline_spdx(x) for x in mapped_cls):
+                return " AND ".join(dict.fromkeys([lgpl_spdx, *mapped_cls]))
+            return lgpl_spdx
+
+        if "GNU GENERAL PUBLIC LICENSE" in norm_full or re.search(r"(?<![LA])\bGPL(?:[-_ ]?V?[23])?\b", norm_full):
+            return (
+                "GPL-3.0-only"
+                if ("VERSION 3" in norm_full or re.search(r"(?<![LA])\bGPL[-_ ]?V?3\b", norm_full))
+                else "GPL-2.0-only"
+            )
 
     if mapped_cls:
-        if any(x.startswith(("GPL", "AGPL")) for x in mapped_cls):
+        if any(_is_redline_spdx(x) for x in mapped_cls):
             return " AND ".join(mapped_cls)
         return " OR ".join(mapped_cls)
 
-    if head:
-        if "GNU LESSER GENERAL PUBLIC LICENSE" in head:
-            return "LGPL-3.0-or-later" if "VERSION 3" in head else "LGPL-2.1-or-later"
-        if "PERMISSION IS HEREBY GRANTED, FREE OF CHARGE" in head:
+    if norm_full:
+        if "GNU LESSER GENERAL PUBLIC LICENSE" in norm_full or "GNU LIBRARY GENERAL PUBLIC LICENSE" in norm_full:
+            return "LGPL-3.0-or-later" if "VERSION 3" in norm_full else "LGPL-2.1-or-later"
+        if "PERMISSION IS HEREBY GRANTED, FREE OF CHARGE" in norm_full:
             return "MIT"
-        if "REDISTRIBUTION AND USE IN SOURCE AND BINARY FORMS" in head:
+        if "REDISTRIBUTION AND USE IN SOURCE AND BINARY FORMS" in norm_full:
             return "BSD-3-Clause"
-        if "APACHE LICENSE" in head and "2.0" in head:
+        if "APACHE LICENSE" in norm_full and "2.0" in norm_full:
             return "Apache-2.0"
-        if "MOZILLA PUBLIC LICENSE" in head and "2.0" in head:
+        if "MOZILLA PUBLIC LICENSE" in norm_full and "2.0" in norm_full:
             return "MPL-2.0"
         if first_line and len(first_line) <= 64 and not first_line.lower().startswith("copyright"):
             cand = _canonicalize_single_token(first_line)
@@ -493,19 +585,25 @@ def _check_specifier_floor(spec_str: str, floor_spec: str) -> bool:
 
 
 def _find_license_text(pkg_dir: Path) -> str | None:
+    entries = {p.name: p for p in pkg_dir.iterdir() if p.is_file()}
     for fname in LICENSE_FILENAMES:
-        p = pkg_dir / fname
-        if p.exists() and p.is_file():
+        p = entries.get(fname)
+        if p is not None:
             return p.read_text(encoding="utf-8", errors="replace").strip()
-    for p in sorted(pkg_dir.iterdir()):
-        if p.is_file() and p.name.lower().startswith(("license", "licence", "copying")):
+    lower_entries = {name.lower(): p for name, p in sorted(entries.items())}
+    for fname in LICENSE_FILENAMES:
+        p = lower_entries.get(fname.lower())
+        if p is not None:
+            return p.read_text(encoding="utf-8", errors="replace").strip()
+    for p in sorted(entries.values(), key=lambda x: (x.name.lower(), x.name)):
+        if p.name.lower().startswith(("license", "licence", "copying")):
             return p.read_text(encoding="utf-8", errors="replace").strip()
     return None
 
 
 def _find_notice_text(pkg_dir: Path) -> str | None:
-    for p in sorted(pkg_dir.iterdir()):
-        if p.is_file() and p.name.lower().startswith("notice"):
+    for p in sorted((x for x in pkg_dir.iterdir() if x.is_file()), key=lambda x: (x.name.lower(), x.name)):
+        if p.name.lower().startswith("notice"):
             txt = p.read_text(encoding="utf-8", errors="replace").strip()
             if txt:
                 return txt
@@ -692,6 +790,8 @@ def audit_python_dependencies(
 
         is_dev_only = (norm in DEV_ONLY_PYTHON_TOOLS) and (norm not in runtime_closure)
         tier, norm_lic = evaluate_spdx_expression(d["license"], policy)
+        d["tier"] = tier
+        d["norm_license"] = norm_lic
         if tier == "denied":
             if not is_dev_only:
                 report.violations.append(
@@ -777,6 +877,10 @@ def audit_python_dependencies(
         if y_pkg in approved_yellow and y_pkg not in req_scope:
             req_scope[y_pkg] = ("transitive", "transitive:prep")
 
+    approved_yellow_desc = {
+        normalize_pkg_name(k): str(v).strip()
+        for k, v in (yellow_policy.get("approved_yellow_packages") or {}).items()
+    }
     runtime_summary: list[tuple[str, str, str, str]] = []
     for norm in sorted(req_scope.keys()):
         spec_str, scope = req_scope[norm]
@@ -784,14 +888,19 @@ def audit_python_dependencies(
             lic, url = static_licenses[norm]
             runtime_summary.append((norm, f"{spec_str} [{scope}]", lic, url))
         else:
+            canonical_url = f"https://pypi.org/project/{norm}/"
             d = by_norm.get(norm)
-            if d:
-                lic = d["license"]
-                if norm in approved_yellow:
-                    lic = f"{lic} (unmodified external wheel dependency)"
-                runtime_summary.append((norm, f"{spec_str} [{scope}]", lic, d["url"]))
+            if d is None:
+                lic = "see PyPI"
+            elif d.get("tier") in ("denied", "unknown"):
+                lic = f"Non-compliant ({d.get('norm_license') or d['license']})"
+            elif norm in approved_yellow_desc:
+                lic = approved_yellow_desc[norm]
+            elif d.get("tier") == "yellow":
+                lic = f"{d.get('norm_license') or d['license']} (unmodified external wheel dependency)"
             else:
-                runtime_summary.append((norm, f"{spec_str} [{scope}]", "see PyPI", f"https://pypi.org/project/{norm}/"))
+                lic = "Permissive (OSI-approved; CI-verified)"
+            runtime_summary.append((norm, f"{spec_str} [{scope}]", lic, canonical_url))
     return runtime_summary
 
 
@@ -1336,6 +1445,18 @@ def main() -> int:
                 f"ERROR: {OUT_FILE.name} is out of date. Run `python packaging/collect_third_party_notices.py`.",
                 file=sys.stderr,
             )
+            diff_lines = list(
+                difflib.unified_diff(
+                    current.splitlines(),
+                    rendered.splitlines(),
+                    fromfile=f"{OUT_FILE.name} (committed)",
+                    tofile=f"{OUT_FILE.name} (rendered)",
+                    n=2,
+                    lineterm="",
+                )
+            )
+            for dl in diff_lines[:60]:
+                print(dl, file=sys.stderr)
             return 1
         if args.json:
             print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))

@@ -323,6 +323,105 @@ def test_extract_python_dist_license_handles_multiline_apache_trove_and_hidden_n
     assert gate.evaluate_spdx_expression(gpl_lic, policy)[0] == "denied"
 
 
+def test_license_parser_hardening_lgpl3_preamble_proprietary_trove_and_spdx_trailing_tokens() -> None:
+    """Adversarial parser checks: FSF LGPL-3.0 preamble, Other/Proprietary Trove, deep GPL/SSPL riders, and SPDX trailing tokens."""
+    import email.message
+
+    gate = _load_gate_module()
+    policy = gate.load_policy(POLICY_FILE)
+
+    # 1. Standard FSF LGPL-3.0 text referencing GPLv3 in its preamble MUST classify as LGPL-3.0 (yellow), NOT GPL-3.0 (denied)!
+    lgpl3_meta = email.message.Message()
+    lgpl3_meta["License"] = (
+        "GNU LESSER GENERAL PUBLIC LICENSE\n"
+        "Version 3, 29 June 2007\n\n"
+        "This version of the GNU Lesser General Public License incorporates the terms and conditions "
+        "of version 3 of the GNU General Public License, supplemented by the additional permissions listed below.\n"
+    )
+    lgpl3_lic = gate.extract_python_dist_license(lgpl3_meta)
+    assert lgpl3_lic == "LGPL-3.0-or-later"
+    assert gate.evaluate_spdx_expression(lgpl3_lic, policy)[0] == "yellow"
+
+    # 2. License :: Other/Proprietary License MUST fail closed even when paired with MIT classifier or single-line License!
+    prop_trove = email.message.Message()
+    prop_trove["Classifier"] = "License :: Other/Proprietary License"
+    prop_lic = gate.extract_python_dist_license(prop_trove)
+    assert prop_lic == "Proprietary"
+    assert gate.evaluate_spdx_expression(prop_lic, policy)[0] == "denied"
+
+    prop_mixed = email.message.Message()
+    prop_mixed["License"] = "MIT"
+    prop_mixed["Classifier"] = "License :: OSI Approved :: MIT License"
+    prop_mixed["Classifier"] = "License :: Other/Proprietary License"
+    assert gate.evaluate_spdx_expression(gate.extract_python_dist_license(prop_mixed), policy)[0] == "denied"
+
+    # 3. Deep multiline GPL / AGPL / SSPL / Proprietary rider beyond 600 chars MUST still be caught fail-closed
+    deep_padding = "Copyright (c) 2026 Example Corp.\n" + ("Notice line for third-party attribution.\n" * 25)
+    for rider_text, expected_tier in (
+        ("Licensed under GPL-3.0.", "denied"),
+        ("Subject to AGPL v3 terms.", "denied"),
+        ("Distributed under SSPL 1.0.", "denied"),
+        ("Proprietary commercial terms apply.", "denied"),
+    ):
+        m_deep = email.message.Message()
+        m_deep["License"] = deep_padding + rider_text
+        assert gate.evaluate_spdx_expression(gate.extract_python_dist_license(m_deep), policy)[0] == expected_tier
+
+    # 4. SPDX trailing unconsumed tokens / unbalanced parens MUST fail closed, while valid parenthetical aliases pass!
+    assert gate.evaluate_spdx_expression("Python Software Foundation License (BSD-like)", policy)[0] == "green"
+    assert gate.evaluate_spdx_expression("The MIT License (MIT)", policy)[0] == "green"
+    assert gate.evaluate_spdx_expression("ISC License (ISCL)", policy)[0] == "green"
+    assert gate.evaluate_spdx_expression("Mozilla Public License 2.0 (MPL 2.0)", policy)[0] == "yellow"
+    assert gate.evaluate_spdx_expression("MIT AND (Apache-2.0 OR BSD-3-Clause)", policy)[0] == "green"
+
+    for bad_expr in (
+        "(MIT) GPL-3.0-only",
+        "(MIT) (GPL-3.0-only)",
+        "(MIT) (BSD-3-Clause)",
+        "MIT (GPL-3.0-only)",
+        "MIT (Proprietary)",
+        "(MIT",
+        "MIT)",
+        "MIT OR",
+        "MIT AND",
+        "OR MIT",
+        "()",
+    ):
+        assert gate.evaluate_spdx_expression(bad_expr, policy)[0] == "denied", f"Expected denied for `{bad_expr}`"
+
+    # 5. Cross-OS / PyPI metadata churn determinism: numpy License-Expression & Project-URL changes MUST NOT drift Section 2!
+    rep_a = gate.AuditReport()
+    rows_a = gate.audit_python_dependencies(
+        policy=policy,
+        report=rep_a,
+        synthetic_requirements=["numpy>=1.26.0"],
+        synthetic_dists=[
+            {
+                "name": "numpy",
+                "version": "2.2.0",
+                "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib",
+                "url": "https://github.com/numpy/numpy",
+            }
+        ],
+    )
+    rep_b = gate.AuditReport()
+    rows_b = gate.audit_python_dependencies(
+        policy=policy,
+        report=rep_b,
+        synthetic_requirements=["numpy>=1.26.0"],
+        synthetic_dists=[
+            {
+                "name": "numpy",
+                "version": "2.2.4",
+                "license": "BSD-3-Clause",
+                "url": "https://numpy.org/doc/stable/release.html",
+            }
+        ],
+    )
+    assert rep_a.ok and rep_b.ok
+    assert rows_a == rows_b
+
+
 def test_sqlite_job_store_persistence_and_cancellation(tmp_path: Path) -> None:
     db_file = tmp_path / "jobs.sqlite"
     store = JobStore(db_path=db_file, max_workers=1)

@@ -595,3 +595,108 @@ def test_dual_paradigm_cross_engine_rmsd_kabsch_receptor_alignment(tmp_path: Pat
     for row in unaligned["ranked_poses"]:
         assert row["cross_engine_aligned"] is False
         assert row["dual_paradigm_consensus"] is False
+
+
+def test_freesasa_crash_guard_and_posebusters_malformed_receptor_fail_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify rdFreeSASA failures return None with explicit warning (never 0.0) and malformed receptors fail closed."""
+    import pandas as pd
+    from rdkit.Chem import rdFreeSASA
+
+    from figdock.compat import ensure_rdkit_ascii_data_dir
+
+    ensure_rdkit_ascii_data_dir()
+    from posebusters import PoseBusters
+
+    from figdock.science.validation_rank import (
+        _compute_real_shrake_rupley_dsasa,
+        compute_interface_metrics,
+    )
+
+    rec = prepare_receptor(receptor_input=BENCHMARKS / "3HTB.cif", output_dir=tmp_path / "rec_guard", ph=7.4)
+    native_lig = next(x for x in rec["extracted_ligands"] if x["resname"] == "JZ4")
+    ref_sdf = native_lig["sdf_path"]
+    assert ref_sdf is not None
+    suppl = Chem.SDMolSupplier(ref_sdf, removeHs=False, sanitize=True)
+    good_mol = Chem.AddHs(next(m for m in suppl if m is not None), addCoords=True)
+    pose_path = tmp_path / "good_pose_guard.sdf"
+    w = Chem.SDWriter(str(pose_path))
+    w.write(good_mol)
+    w.close()
+    rec_pdb = rec["outputs"]["receptor_clean_pdb"]
+
+    # 1. Stress test: synthetic dense pocket coordinates with heterogeneous elements including metals
+    mol_no_h = Chem.RemoveHs(good_mol)
+    lconf = mol_no_h.GetConformer()
+    lig_center = np.mean(
+        [[lconf.GetAtomPosition(i).x, lconf.GetAtomPosition(i).y, lconf.GetAtomPosition(i).z] for i in range(mol_no_h.GetNumAtoms())],
+        axis=0,
+    )
+    rng = np.random.default_rng(2026)
+    offsets = rng.normal(0.0, 3.0, size=(40, 3))
+    stress_coords = lig_center + offsets
+    stress_elems = ["C", "N", "O", "S", "ZN", "FE", "MG", "CA"] * 5
+    stress_warns: list[str] = []
+    stress_dsasa = _compute_real_shrake_rupley_dsasa(mol_no_h, stress_coords, stress_elems, warnings_out=stress_warns)
+    assert isinstance(stress_dsasa, float) and stress_dsasa >= 0.0
+    assert stress_warns == []
+
+    # 2. Unexpected rdFreeSASA.CalcSASA failure MUST return None (never fabricate 0.0) and emit explicit warning
+    def _sasa_boom(*_args, **_kwargs):
+        raise RuntimeError("injected FreeSASA native error")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(rdFreeSASA, "CalcSASA", _sasa_boom)
+        warns_out: list[str] = []
+        with pytest.warns(RuntimeWarning, match="rdFreeSASA"):
+            dsasa_fail = _compute_real_shrake_rupley_dsasa(mol_no_h, stress_coords, stress_elems, warnings_out=warns_out)
+        assert dsasa_fail is None
+        assert any("rdFreeSASA" in msg for msg in warns_out)
+
+        with pytest.warns(RuntimeWarning, match="rdFreeSASA"):
+            iface_fail = compute_interface_metrics(pose_path, rec_pdb)
+        assert iface_fail["buried_dsasa_a2"] is None
+        assert any("rdFreeSASA" in msg for msg in iface_fail["warnings"])
+
+    # 3. Malformed receptor (.cif and empty .pdb) MUST fail closed in both run_posebusters_gate and validate_and_rank_poses
+    bad_cif = tmp_path / "corrupt_receptor.cif"
+    bad_cif.write_text("data_broken\n_loop_invalid\n### CORRUPT ###\n", encoding="utf-8")
+    pb_bad_cif = run_posebusters_gate(pose_sdf=pose_path, receptor_path=bad_cif, config="dock")
+    assert pb_bad_cif["pb_valid"] is False
+    assert pb_bad_cif["pb_total_checks"] == 0
+    assert pb_bad_cif["pb_not_evaluated_checks"]
+    assert pb_bad_cif["pb_failed_checks"]
+
+    ranked_bad = validate_and_rank_poses(
+        poses=[{"ligand_id": "P_BAD_REC", "parent_id": "P_BAD_REC", "engine": "vina", "pose_rank": 1, "sdf_path": str(pose_path), "vina_kcal_mol": -8.1}],
+        receptor_path=bad_cif,
+        hard_pb_gate=True,
+    )
+    assert ranked_bad["pose_count"] == 1
+    row_bad = ranked_bad["ranked_poses"][0]
+    assert row_bad["pb_valid"] is False
+    assert row_bad["buried_dsasa_a2"] is None
+
+    # 4. Empty DataFrame and all-NaN PoseBusters results MUST fail closed (pb_valid=False)
+    def _empty_bust(self, **kwargs):
+        return pd.DataFrame()
+
+    with monkeypatch.context() as mp:
+        mp.setattr(PoseBusters, "bust", _empty_bust)
+        pb_empty = run_posebusters_gate(pose_sdf=pose_path, receptor_path=rec_pdb, config="dock")
+    assert pb_empty["pb_valid"] is False
+    assert "posebusters_empty_result" in pb_empty["pb_failed_checks"]
+    assert "all_checks_empty_result" in pb_empty["pb_not_evaluated_checks"]
+
+    def _all_nan_bust(self, **kwargs):
+        return pd.DataFrame([{"sanitization": float("nan"), "volume_overlap_with_protein": None}])
+
+    with monkeypatch.context() as mp:
+        mp.setattr(PoseBusters, "bust", _all_nan_bust)
+        pb_all_nan = run_posebusters_gate(pose_sdf=pose_path, receptor_path=rec_pdb, config="dock")
+    assert pb_all_nan["pb_valid"] is False
+    assert pb_all_nan["pb_total_checks"] == 2
+    assert pb_all_nan["pb_pass_count"] == 0
+    assert set(pb_all_nan["pb_not_evaluated_checks"]) == {"sanitization", "volume_overlap_with_protein"}

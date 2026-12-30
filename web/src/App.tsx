@@ -392,7 +392,7 @@ export default function App() {
             <h1 className="text-base font-bold tracking-tight flex items-center gap-2">
               FigDock Studio
               <span className="text-xs font-mono px-2 py-0.5 rounded bg-teal-500/20 text-teal-200">
-                v{envInfo?.version || '0.1.0'} · MIT · Zero GPL
+                v{envInfo?.version || '0.2.0'} · MIT · Zero GPL
               </span>
             </h1>
             <p className="text-xs text-slate-400">

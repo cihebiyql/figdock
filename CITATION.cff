@@ -2,7 +2,8 @@ cff-version: 1.2.0
 message: "If you use FigDock for molecular docking, virtual screening, pose validation, or RBFE network planning in a publication, please cite this software."
 title: "FigDock: Open-Source Local-First AI-Native Molecular Docking, Virtual Screening & CADD Affinity Funnel Workbench"
 type: software
-version: "0.1.0"
+version: "0.2.0"
+date-released: "2026-12-30"
 license: MIT
 repository-code: "https://github.com/cihebiyql/figdock"
 authors:

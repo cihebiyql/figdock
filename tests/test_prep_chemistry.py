@@ -373,3 +373,74 @@ def test_high_flex_multi_conformer_etkdgv3_sampling(tmp_path: Path) -> None:
     assert all(v["chirality_verified"] is True for v in res["variants"])
     assert all(v["pdbqt_path"] and Path(v["pdbqt_path"]).exists() for v in res["variants"])
     assert {v["conformer_index"] for v in res["variants"]} == set(range(1, res["prepared_variants_count"] + 1))
+
+
+def test_hetatm_pdbqt_fixed_width_bounds_and_multichar_chain_remapping() -> None:
+    """HETATM PDBQT formatting MUST reject fixed-width column overflows and remap colliding multi-char chains deterministically."""
+    from figdock.science.receptor_prep import (
+        _build_pdbqt_chain_map,
+        _het_residues_to_pdbqt_block,
+    )
+
+    def _make_metal_res(resname: str, seqnum: int, atom_name: str = "ZN") -> gemmi.Residue:
+        res = gemmi.Residue()
+        res.name = resname
+        res.seqid = gemmi.SeqId(seqnum, " ")
+        at = gemmi.Atom()
+        at.name = atom_name
+        at.element = gemmi.Element("Zn")
+        at.pos = gemmi.Position(1.25, 2.50, 3.75)
+        at.b_iso = 18.0
+        res.add_atom(at)
+        return res
+
+    # 1. Fixed-width overflow guards: serial > 99999, seqnum > 9999 / < -999, len(resname) > 3, len(atom_name) > 4
+    with pytest.raises(ValueError, match="serial"):
+        _het_residues_to_pdbqt_block([("A", _make_metal_res("ZN", 100), "metal")], start_serial=100000)
+
+    with pytest.raises(ValueError, match="sequence number"):
+        _het_residues_to_pdbqt_block([("A", _make_metal_res("ZN", 10000), "metal")], start_serial=1)
+
+    with pytest.raises(ValueError, match="sequence number"):
+        _het_residues_to_pdbqt_block([("A", _make_metal_res("ZN", -1000), "metal")], start_serial=1)
+
+    with pytest.raises(ValueError, match="residue name"):
+        _het_residues_to_pdbqt_block([("A", _make_metal_res("ZN12", 100), "metal")], start_serial=1)
+
+    with pytest.raises(ValueError, match="atom name"):
+        _het_residues_to_pdbqt_block([("A", _make_metal_res("ZN", 100, atom_name="ZN123"), "metal")], start_serial=1)
+
+    # 2. Multi-character chain IDs colliding with existing chain 'A' MUST remap deterministically without merging!
+    remap_out: dict[str, str] = {}
+    block, warns = _het_residues_to_pdbqt_block(
+        [
+            ("A", _make_metal_res("ZN", 501), "metal"),
+            ("AA", _make_metal_res("ZN", 502), "metal"),
+            ("AB", _make_metal_res("ZN", 503), "metal"),
+        ],
+        start_serial=10,
+        existing_chains=["A"],
+        chain_remap_out=remap_out,
+    )
+    lines = [ln for ln in block.splitlines() if ln.startswith("HETATM")]
+    assert len(lines) == 3
+    # Exact PDBQT chain column is index 21 (0-based)
+    chain_cols = [ln[21] for ln in lines]
+    assert chain_cols[0] == "A"
+    assert len(set(chain_cols)) == 3, f"Multi-char chains collided into duplicate PDBQT chain IDs: {chain_cols}"
+    assert remap_out == {"AA": chain_cols[1], "AB": chain_cols[2]}
+    assert any("Remapped multi-character chain ID" in w for w in warns)
+
+    # Verify strict PDBQT fixed-width column slices on every line
+    for ln in lines:
+        assert ln[0:6] == "HETATM"
+        assert ln[17:20].strip() == "ZN"
+        assert int(ln[22:26].strip()) in (501, 502, 503)
+        assert float(ln[30:38].strip()) == pytest.approx(1.25)
+        assert float(ln[38:46].strip()) == pytest.approx(2.50)
+        assert float(ln[46:54].strip()) == pytest.approx(3.75)
+
+    # 3. >62 distinct chains MUST fail cleanly with ValueError
+    too_many = [f"C{i}" for i in range(63)]
+    with pytest.raises(ValueError, match="at most 62"):
+        _build_pdbqt_chain_map(too_many)
