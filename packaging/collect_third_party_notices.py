@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import hashlib
 import importlib.metadata as importlib_metadata
 import json
 import re
@@ -463,6 +464,13 @@ _GCC_RUNTIME_EXCEPTION_BLOCK_RE = re.compile(
     r".*?GNU\s+GENERAL\s+PUBLIC\s+LICENSE\s+Version\s+3,\s+29\s+June\s+2007"
     r".*?why-not-lgpl\.html>?\.\s*",
 )
+_FSF_GCC_EXCEPTION_3_1_SHA256 = "dde32fb6079cfdd6789cbeb7b055f9ed43ce749a86041ae406e24776a894a542"
+_FSF_GPL_3_0_SHA256 = "cd83b5f465e54b1132f7000d6934b8652da0c2161fd663bdb3ac078f88355c45"
+_GCC_PREAMBLE_DENIED_RE = re.compile(
+    r"\b(?:AGPL|SSPL|NON-?COMMERCIAL|ACADEMIC\s+USE\s+ONLY|CC[- ]BY-NC|PROPRIETARY|GNU\s+AFFERO|GPL[-_ ]?2|GPL-3\.0-ONLY)\b",
+    re.IGNORECASE,
+)
+_GCC_SEPARATOR_ONLY_RE = re.compile(r"^[\s\-=*_]+$")
 _FSF_LGPL_TITLE_RE = re.compile(r"^\s*GNU\s+(?:LESSER|LIBRARY)\s+GENERAL\s+PUBLIC\s+LICENSE\s*$", re.IGNORECASE)
 _FSF_LGPL_VERSION_RE = re.compile(r"^\s*VERSION\s+(?:(3)|(2(?:\.1)?))(?:\s*,.*)?\s*$", re.IGNORECASE)
 _FSF_LGPL_CANONICAL_CLAUSES = (
@@ -493,13 +501,64 @@ _FSF_LGPL_CANONICAL_CLAUSES = (
 )
 
 
-def _strip_verified_gcc_runtime_exception_blocks(raw_lic: str) -> str:
-    """Strip ONLY verified bundled `GCC runtime library` (`GPL-3.0-or-later WITH GCC-exception-3.1`) appendices.
+def _norm_fsf_sha256(text: str) -> str:
+    canonical = re.sub(r"https?://", "https://", text, flags=re.IGNORECASE)
+    canonical = re.sub(r"\s+", " ", canonical).strip()
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
-    Leaves all text before and after the verified FSF GCC Runtime Library Exception + attached GPLv3
-    reference block completely intact so any independent GPL/AGPL/Proprietary rider is still caught.
+
+def _strip_verified_gcc_runtime_exception_blocks(raw_lic: str) -> str:
+    """Strip ONLY cryptographically verified `GCC runtime library` (`GCC-exception-3.1`) appendices.
+
+    Fail-closed validator guarantees:
+      1. Exactly 1 `Name:` line and 1 `License:` line inside the matched block (zero cross-section swallowing).
+      2. Preamble before `GCC RUNTIME LIBRARY EXCEPTION` has zero denied license terms and bounded length.
+      3. Verbatim FSF GCC Runtime Library Exception 3.1 body AND verbatim FSF GPL-3.0 body BOTH match their
+         canonical whitespace-normalized SHA-256 digests, with only punctuation/whitespace between them.
     """
-    return _GCC_RUNTIME_EXCEPTION_BLOCK_RE.sub("\n", raw_lic)
+
+    def _validate_and_replace(match: re.Match[str]) -> str:
+        block = match.group(0)
+        if len(re.findall(r"(?m)^[ \t]*Name:", block)) != 1:
+            return block
+        if len(re.findall(r"(?m)^[ \t]*License:", block)) != 1:
+            return block
+
+        gcc_m = re.search(
+            r"GCC\s+RUNTIME\s+LIBRARY\s+EXCEPTION\s+Version\s+3\.1,\s+31\s+March\s+2009",
+            block,
+            flags=re.IGNORECASE,
+        )
+        gcc_end_m = re.search(r"requirements\s+of\s+the\s+license\s+of\s+GCC\.", block, flags=re.IGNORECASE)
+        if not gcc_m or not gcc_end_m or gcc_end_m.start() <= gcc_m.start():
+            return block
+
+        preamble = block[: gcc_m.start()]
+        if len(preamble) > 2500 or _GCC_PREAMBLE_DENIED_RE.search(preamble):
+            return block
+
+        gcc_body = block[gcc_m.start() : gcc_end_m.end()]
+        gpl_m = re.search(
+            r"GNU\s+GENERAL\s+PUBLIC\s+LICENSE\s+Version\s+3,\s+29\s+June\s+2007",
+            block[gcc_end_m.end() :],
+            flags=re.IGNORECASE,
+        )
+        if not gpl_m:
+            return block
+
+        between = block[gcc_end_m.end() : gcc_end_m.end() + gpl_m.start()]
+        if not _GCC_SEPARATOR_ONLY_RE.match(between):
+            return block
+
+        gpl_body = block[gcc_end_m.end() + gpl_m.start() :]
+        if _norm_fsf_sha256(gcc_body) != _FSF_GCC_EXCEPTION_3_1_SHA256:
+            return block
+        if _norm_fsf_sha256(gpl_body) != _FSF_GPL_3_0_SHA256:
+            return block
+
+        return "\n"
+
+    return _GCC_RUNTIME_EXCEPTION_BLOCK_RE.sub(_validate_and_replace, raw_lic)
 
 
 def _detect_and_strip_fsf_lgpl_boilerplate(raw_lic: str) -> tuple[bool, str | None, str]:

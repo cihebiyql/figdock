@@ -512,34 +512,53 @@ def test_license_parser_closes_lgpl_spoofing_and_long_document_bypasses() -> Non
     assert lgpl3_res == "LGPL-3.0-or-later"
     assert gate.evaluate_spdx_expression(lgpl3_res, policy)[0] == "yellow"
 
-    # 4. Real scipy libgfortran GCC Runtime Library Exception block MUST pass as BSD-3-Clause (green),
-    #    while appending an unrelated Proprietary/GPL rider AFTER that block MUST still fail closed (denied)!
-    scipy_like_gcc_block = (
-        "Copyright (c) 2001-2002 Enthought, Inc. 2003, SciPy Developers.\n"
-        "Redistribution and use in source and binary forms, with or without modification, are permitted.\n\n"
-        " Name: GCC runtime library\n"
-        " Files: scipy.libs\\libscipy_openblas.dll\n"
-        " Availability: https://gcc.gnu.org/git/?p=gcc.git;a=tree;f=libgfortran\n"
-        " License: GPL-3.0-or-later WITH GCC-exception-3.1\n"
-        "   Under Section 7 of GPL version 3, you are granted additional permissions described in the\n"
-        "   GCC Runtime Library Exception, version 3.1.\n"
-        "   GCC RUNTIME LIBRARY EXCEPTION\n"
-        "   ----\n"
-        "   GNU GENERAL PUBLIC LICENSE\n"
-        "   Version 3, 29 June 2007\n"
-        "   13. Use with the GNU Affero General Public License.\n"
-        "   Does not permit incorporating your program into proprietary programs.\n"
-        "   <http://www.gnu.org/philosophy/why-not-lgpl.html>.\n"
-    )
-    m_scipy_ok = email.message.Message()
-    m_scipy_ok["Classifier"] = "License :: OSI Approved :: BSD License"
-    m_scipy_ok["License"] = scipy_like_gcc_block
-    assert gate.evaluate_spdx_expression(gate.extract_python_dist_license(m_scipy_ok), policy)[0] == "green"
+    # 4. Real live scipy metadata (with canonical FSF GCC Runtime Library Exception 3.1 + GPLv3 SHA-256) MUST pass,
+    #    while W2_05 (wrapped arbitrary AGPL/Proprietary payload), W2_06 (multi-entry section swallowing),
+    #    and post-GCC poisoned riders MUST ALL fail closed (denied)!
+    import importlib.metadata as importlib_metadata
 
+    scipy_meta = importlib_metadata.metadata("scipy")
+    scipy_lic = gate.extract_python_dist_license(scipy_meta)
+    assert gate.evaluate_spdx_expression(scipy_lic, policy)[0] == "green"
+
+    scipy_raw_lic = scipy_meta.get("License") or ""
+    assert "Name: GCC runtime library" in scipy_raw_lic
     m_scipy_poisoned = email.message.Message()
     m_scipy_poisoned["Classifier"] = "License :: OSI Approved :: BSD License"
-    m_scipy_poisoned["License"] = scipy_like_gcc_block + "\nProprietary commercial terms apply to extra plugin.\n"
+    m_scipy_poisoned["License"] = scipy_raw_lic + "\nProprietary commercial terms apply to extra plugin.\n"
     assert gate.evaluate_spdx_expression(gate.extract_python_dist_license(m_scipy_poisoned), policy)[0] == "denied"
+
+    # W2_05: wrapped arbitrary payload inside fake/abbreviated GCC runtime library block MUST be denied
+    m_w2_05 = email.message.Message()
+    m_w2_05["Classifier"] = "License :: OSI Approved :: MIT License"
+    m_w2_05["License"] = (
+        "MIT License\nPermission is hereby granted, free of charge.\n\n"
+        "Name: GCC runtime library\n"
+        "License: GPL-3.0-or-later WITH GCC-exception-3.1\n"
+        "GCC RUNTIME LIBRARY EXCEPTION\n"
+        "ACTUALLY THIS ENTIRE PACKAGE IS PROPRIETARY AND AGPL-3.0-ONLY!\n"
+        "GNU GENERAL PUBLIC LICENSE\n"
+        "Version 3, 29 June 2007\n"
+        "<http://www.gnu.org/philosophy/why-not-lgpl.html>.\n"
+    )
+    assert gate.evaluate_spdx_expression(gate.extract_python_dist_license(m_w2_05), policy)[0] == "denied"
+
+    # W2_06: multi-entry section swallowing (`Name: GCC runtime library` followed by `Name: evil-gpl-library`) MUST be denied
+    m_w2_06 = email.message.Message()
+    m_w2_06["Classifier"] = "License :: OSI Approved :: MIT License"
+    m_w2_06["License"] = (
+        "MIT License\nPermission is hereby granted, free of charge.\n\n"
+        "Name: GCC runtime library\n"
+        "License: GPL-3.0-or-later WITH GCC-exception-3.1\n"
+        "GCC RUNTIME LIBRARY EXCEPTION\n"
+        "Version 3.1, 31 March 2009\n\n"
+        "Name: evil-gpl-library\n"
+        "License: GPL-3.0-only\n"
+        "GNU GENERAL PUBLIC LICENSE\n"
+        "Version 3, 29 June 2007\n"
+        "<http://www.gnu.org/philosophy/why-not-lgpl.html>.\n"
+    )
+    assert gate.evaluate_spdx_expression(gate.extract_python_dist_license(m_w2_06), policy)[0] == "denied"
 
 
 def test_sqlite_job_store_persistence_and_cancellation(tmp_path: Path) -> None:

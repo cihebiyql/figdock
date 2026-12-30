@@ -530,3 +530,31 @@ def test_prepare_receptor_unified_multichar_chain_remapping_e2e(tmp_path: Path) 
     assert {ch.name for ch in clean_cif_c[0]} == {"A", "B", "C"}
     for ch_id in ("A", "B", "C"):
         assert any(res.name == "ZN" for res in clean_cif_c[0][ch_id])
+
+    # Scenario 3: Flexible sidechains under meeko>=0.9.0 MUST pass mk_prep and emit non-empty receptor_flex.pdbqt
+    # on BOTH a normal 1-char chain (3HTB) AND a remapped multi-char chain (AA:3 -> A:3)!
+    res_flex_std = prepare_receptor(
+        receptor_input=BENCHMARKS / "3HTB.cif",
+        output_dir=tmp_path / "out_flex_3htb",
+        ph=7.4,
+        flex_residues=["A:3"],
+    )
+    assert res_flex_std["flex_residues_applied"] == ["A:3"]
+    flex_std_path = res_flex_std["outputs"]["receptor_flex_pdbqt"]
+    assert flex_std_path is not None and Path(flex_std_path).is_file()
+    flex_std_txt = Path(flex_std_path).read_text(encoding="utf-8")
+    assert "BEGIN_RES" in flex_std_txt and "ROOT" in flex_std_txt and "BRANCH" in flex_std_txt
+
+    res_flex_multi = prepare_receptor(
+        receptor_input=cif_single,
+        output_dir=tmp_path / "out_flex_aa",
+        ph=7.4,
+        keep_metals=True,
+        flex_residues=["AA:3"],
+    )
+    assert res_flex_multi["pdbqt_chain_remap"] == {"AA": "A"}
+    assert res_flex_multi["flex_residues_applied"] == ["A:3"]
+    flex_multi_path = res_flex_multi["outputs"]["receptor_flex_pdbqt"]
+    assert flex_multi_path is not None and Path(flex_multi_path).is_file()
+    flex_multi_txt = Path(flex_multi_path).read_text(encoding="utf-8")
+    assert "BEGIN_RES" in flex_multi_txt and "ROOT" in flex_multi_txt and "BRANCH" in flex_multi_txt

@@ -1814,6 +1814,9 @@ def prepare_receptor(
     if ignored:
         prep_warnings.append(f"Meeko ignored {len(ignored)} incomplete/non-standard polymer residue(s): {ignored[:8]}")
 
+    mk_prep = meeko.MoleculePreparation()
+    poly.parameterize(mk_prep)
+
     flex_applied: list[str] = []
     if flex_residues:
         for fr in flex_residues:
@@ -1821,13 +1824,11 @@ def prepare_receptor(
             if not token:
                 continue
             try:
-                poly.flexibilize_sidechain(token)
+                poly.flexibilize_sidechain(token, mk_prep)
                 flex_applied.append(token)
             except Exception as exc:
                 prep_warnings.append(f"Could not make sidechain `{token}` flexible in Meeko: {exc}")
 
-    mk_prep = meeko.MoleculePreparation()
-    poly.parameterize(mk_prep)
     rigid_pdbqt, flex_pdbqt = meeko.PDBQTWriterLegacy.write_string_from_polymer(poly)
     if not rigid_pdbqt or not rigid_pdbqt.strip():
         raise RuntimeError("Meeko failed to generate rigid receptor PDBQT.")
