@@ -1,0 +1,2055 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FigDock — Local Molecular Docking &amp; CADD Affinity Workbench</title>
+  <meta
+    name="description"
+    content="Open-source MIT, local-first molecular docking &amp; CADD workbench: Vina, Boltz-2, PoseBusters, AssayLink SAR calibration, OpenFE RBFE &amp; 16-tool MCP server."
+  />
+  <meta name="robots" content="index, follow" />
+  <link rel="canonical" href="https://cihebiyql.github.io/figdock/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="FigDock" />
+  <meta property="og:title" content="FigDock — Local Molecular Docking &amp; CADD Affinity Workbench" />
+  <meta
+    property="og:description"
+    content="Open-source MIT, local-first molecular docking &amp; CADD workbench: Vina, Boltz-2, PoseBusters, AssayLink SAR calibration, OpenFE RBFE &amp; 16-tool MCP server."
+  />
+  <meta property="og:url" content="https://cihebiyql.github.io/figdock/" />
+  <meta property="og:image" content="https://cihebiyql.github.io/figdock/og-card.png" />
+  <meta property="og:image:width" content="1280" />
+  <meta property="og:image:height" content="640" />
+  <meta
+    property="og:image:alt"
+    content="FigDock — Local-first MIT molecular docking, PoseBusters gating, AssayLink dry-wet SAR calibration, and OpenFE RBFE workbench"
+  />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="FigDock — Local Molecular Docking &amp; CADD Affinity Workbench" />
+  <meta
+    name="twitter:description"
+    content="Open-source MIT, local-first molecular docking &amp; CADD workbench: Vina, Boltz-2, PoseBusters, AssayLink SAR calibration, OpenFE RBFE &amp; 16-tool MCP server."
+  />
+  <meta name="twitter:image" content="https://cihebiyql.github.io/figdock/og-card.png" />
+  <link
+    rel="icon"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23146C65'/%3E%3Crect x='4' y='4' width='24' height='24' rx='4' fill='none' stroke='%23ECF5F4' stroke-width='1.5' stroke-opacity='0.6'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' font-size='13.5' font-family='Georgia,serif' font-weight='700' fill='%23FFFFFF'%3EFD%3C/text%3E%3C/svg%3E"
+  />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "name": "FigDock",
+        "url": "https://cihebiyql.github.io/figdock/",
+        "description": "Static interactive showcase and documentation for FigDock, an open-source MIT local-first molecular docking, virtual screening, and five-stage CADD affinity funnel workbench."
+      },
+      {
+        "@type": "SoftwareApplication",
+        "name": "FigDock",
+        "alternateName": "FigDock Studio",
+        "applicationCategory": "ScienceApplication",
+        "operatingSystem": "Windows, Linux, macOS",
+        "softwareVersion": "0.2.0",
+        "license": "https://opensource.org/licenses/MIT",
+        "url": "https://cihebiyql.github.io/figdock/",
+        "codeRepository": "https://github.com/cihebiyql/figdock",
+        "image": "https://cihebiyql.github.io/figdock/og-card.png",
+        "description": "Open-source MIT, local-first molecular docking, virtual screening & five-stage CADD affinity funnel workbench with PoseBusters v0.6.5 gating, AssayLink dry-wet SAR calibration, OpenFE RBFE planning, FigMOL Studio handoff, 14-command CLI & 16-tool MCP server.",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "author": {
+          "@type": "Person",
+          "name": "Qiule Yu"
+        }
+      },
+      {
+        "@type": "SoftwareSourceCode",
+        "name": "FigDock",
+        "codeRepository": "https://github.com/cihebiyql/figdock",
+        "url": "https://cihebiyql.github.io/figdock/",
+        "license": "https://opensource.org/licenses/MIT",
+        "programmingLanguage": ["Python", "TypeScript"],
+        "runtimePlatform": "Python 3.11+ / React 19 / FastAPI",
+        "author": {
+          "@type": "Person",
+          "name": "Qiule Yu"
+        }
+      }
+    ]
+  }
+  </script>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('figdock-site-theme');
+        if (saved === 'dark' || saved === 'light') {
+          document.documentElement.setAttribute('data-theme', saved);
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --canvas: #F8F8F6;
+      --surface: #FFFFFF;
+      --surface-subtle: #F2F3F5;
+      --border: #DFE3E8;
+      --border-strong: #C4CCD4;
+
+      --ink: #14191F;
+      --ink-secondary: #344054;
+      --ink-muted: #5A6472;
+      --ink-faint: #75808E;
+
+      --cobalt: #164E87;
+      --cobalt-dark: #103A66;
+      --cobalt-soft: #EDF3F9;
+      --cobalt-border: #C5D6E8;
+      --teal: #146C65;
+      --teal-soft: #ECF5F4;
+      --teal-border: #B9DCD8;
+
+      --amber: #8A5306;
+      --amber-soft: #FDF8EE;
+      --amber-border: #E5CD91;
+      --rose: #B43448;
+      --rose-soft: #FCF0F2;
+      --rose-border: #EBC2C9;
+
+      --font-serif: "Source Serif 4", Georgia, Cambria, "Noto Serif SC", "Songti SC", serif;
+      --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --font-mono: "IBM Plex Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+      --radius: 6px;
+      --radius-sm: 4px;
+      --max-w: 1180px;
+    }
+
+    [data-theme="dark"] {
+      --canvas: #111317;
+      --surface: #181B20;
+      --surface-subtle: #1F242B;
+      --border: #2B313B;
+      --border-strong: #3A4250;
+
+      --ink: #ECEDF0;
+      --ink-secondary: #C5CBD4;
+      --ink-muted: #98A2B0;
+      --ink-faint: #788290;
+
+      --cobalt: #6DA8E0;
+      --cobalt-dark: #8BBDF0;
+      --cobalt-btn: #2563A6;
+      --cobalt-btn-hover: #1E5490;
+      --cobalt-soft: rgba(91, 155, 213, 0.14);
+      --cobalt-border: rgba(91, 155, 213, 0.34);
+      --teal: #57B8AF;
+      --teal-soft: rgba(75, 168, 159, 0.14);
+      --teal-border: rgba(75, 168, 159, 0.34);
+
+      --amber: #E5BA67;
+      --amber-soft: rgba(217, 164, 65, 0.12);
+      --amber-border: rgba(217, 164, 65, 0.34);
+      --rose: #E2808E;
+      --rose-soft: rgba(217, 107, 123, 0.14);
+      --rose-border: rgba(217, 107, 123, 0.34);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      -webkit-text-size-adjust: 100%;
+    }
+
+    body {
+      margin: 0;
+      background: var(--canvas);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.62;
+      overflow-x: clip;
+    }
+
+    a {
+      color: var(--cobalt);
+      text-decoration: none;
+    }
+
+    a:hover {
+      text-decoration: underline;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--cobalt);
+      outline-offset: 2px;
+    }
+
+    code, pre, .mono {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .container {
+      width: 100%;
+      max-width: var(--max-w);
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Suite Ecosystem Ribbon */
+    .suite-bar {
+      background: var(--surface-subtle);
+      border-bottom: 1px solid var(--border);
+      font-size: 12.5px;
+      color: var(--ink-muted);
+    }
+
+    .suite-bar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 7px 0;
+      flex-wrap: wrap;
+    }
+
+    .suite-label {
+      font-weight: 600;
+      color: var(--ink-secondary);
+      letter-spacing: 0.02em;
+    }
+
+    .suite-links {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .suite-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 9px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink-secondary);
+      font-weight: 500;
+      line-height: 1.45;
+      white-space: nowrap;
+    }
+
+    .suite-chip:hover {
+      border-color: var(--border-strong);
+      color: var(--ink);
+      text-decoration: none;
+    }
+
+    .suite-chip.current {
+      border-color: var(--teal-border);
+      background: var(--teal-soft);
+      color: var(--teal);
+      font-weight: 600;
+    }
+
+    /* Sticky Topbar (56px) */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      min-height: 56px;
+    }
+
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 56px;
+      flex-wrap: wrap;
+      padding-top: 6px;
+      padding-bottom: 6px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--ink);
+      text-decoration: none;
+    }
+
+    .brand:hover {
+      text-decoration: none;
+    }
+
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      flex: 0 0 28px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 5px;
+      background: var(--teal);
+      color: #FFFFFF;
+      font-family: var(--font-serif);
+      font-weight: 700;
+      font-size: 13px;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-name {
+      font-family: var(--font-serif);
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+    }
+
+    .brand-meta {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--ink-muted);
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      padding: 1px 7px;
+      border-radius: var(--radius-sm);
+      white-space: nowrap;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      flex-wrap: wrap;
+    }
+
+    .nav-links a {
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+      padding: 4px 0;
+      border-bottom: 2px solid transparent;
+    }
+
+    .nav-links a:hover {
+      color: var(--ink);
+      border-bottom-color: var(--cobalt);
+      text-decoration: none;
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 7px 13px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      font-weight: 500;
+      line-height: 1.3;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .btn:hover {
+      background: var(--surface-subtle);
+      text-decoration: none;
+    }
+
+    .btn-primary {
+      background: var(--cobalt-btn, var(--cobalt));
+      border-color: var(--cobalt-btn, var(--cobalt));
+      color: #FFFFFF;
+    }
+
+    .btn-primary:hover {
+      background: var(--cobalt-btn-hover, var(--cobalt-dark));
+      border-color: var(--cobalt-btn-hover, var(--cobalt-dark));
+      color: #FFFFFF;
+    }
+
+    .btn-sm {
+      padding: 5px 10px;
+      font-size: 12.5px;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 44px 0 32px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--teal);
+      margin: 0 0 10px;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(28px, 3.8vw, 40px);
+      line-height: 1.18;
+      letter-spacing: -0.02em;
+      margin: 0 0 14px;
+      color: var(--ink);
+      max-width: 920px;
+    }
+
+    .hero-lead {
+      font-size: 16px;
+      color: var(--ink-secondary);
+      max-width: 860px;
+      margin: 0 0 10px;
+    }
+
+    .hero-zh {
+      font-size: 14.5px;
+      color: var(--ink-muted);
+      max-width: 860px;
+      margin: 0 0 22px;
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 26px;
+    }
+
+    /* Flat Hairline KPI Ribbon (no boxy cards) */
+    .kpi-ribbon {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 22px;
+    }
+
+    .kpi-item {
+      padding: 12px 14px;
+      border-right: 1px solid var(--border);
+    }
+
+    .kpi-item:last-child {
+      border-right: none;
+    }
+
+    .kpi-val {
+      display: block;
+      font-family: var(--font-mono);
+      font-size: 20px;
+      font-weight: 600;
+      color: var(--ink);
+      line-height: 1.2;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .kpi-lbl {
+      display: block;
+      font-size: 12px;
+      color: var(--ink-muted);
+      margin-top: 2px;
+    }
+
+    /* Honest Notice Banner (uniform 1px border, zero thick left bar) */
+    .notice-banner {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 12px;
+      align-items: start;
+      padding: 13px 16px;
+      border: 1px solid var(--amber-border);
+      background: var(--amber-soft);
+      border-radius: var(--radius);
+      font-size: 13.5px;
+      color: var(--ink-secondary);
+    }
+
+    .notice-tag {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--amber);
+      border: 1px solid var(--amber-border);
+      background: var(--surface);
+      padding: 2px 7px;
+      border-radius: var(--radius-sm);
+      white-space: nowrap;
+      margin-top: 1px;
+    }
+
+    .notice-banner strong {
+      color: var(--ink);
+    }
+
+    /* Sections */
+    section.block {
+      padding: 40px 0;
+      border-bottom: 1px solid var(--border);
+      scroll-margin-top: 68px;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+    }
+
+    h2 {
+      font-family: var(--font-serif);
+      font-size: 24px;
+      line-height: 1.25;
+      letter-spacing: -0.015em;
+      margin: 0;
+      color: var(--ink);
+    }
+
+    .section-note {
+      font-size: 13.5px;
+      color: var(--ink-muted);
+      margin: 0;
+    }
+
+    /* Interactive Static Showcase */
+    .showcase-shell {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    .stage-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-subtle);
+    }
+
+    .stage-tab {
+      flex: 1 1 180px;
+      text-align: left;
+      padding: 12px 14px;
+      border: none;
+      border-right: 1px solid var(--border);
+      border-bottom: 2px solid transparent;
+      background: transparent;
+      color: var(--ink-secondary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .stage-tab:last-child {
+      border-right: none;
+    }
+
+    .stage-tab:hover {
+      background: var(--surface);
+      color: var(--ink);
+    }
+
+    .stage-tab[aria-selected="true"] {
+      background: var(--surface);
+      color: var(--teal);
+      font-weight: 600;
+      border-bottom-color: var(--teal);
+    }
+
+    .stage-tab .tab-sub {
+      display: block;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 400;
+      color: var(--ink-muted);
+      margin-top: 2px;
+    }
+
+    .stage-panel {
+      display: grid;
+      grid-template-columns: minmax(0, 1.48fr) minmax(0, 1fr);
+      gap: 0;
+    }
+
+    .stage-panel[hidden] {
+      display: none;
+    }
+
+    .stage-media-col {
+      padding: 18px;
+      border-right: 1px solid var(--border);
+      background: var(--canvas);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .media-frame {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      overflow: hidden;
+      position: relative;
+      aspect-ratio: 16 / 10;
+    }
+
+    .media-frame.tall-scroll {
+      aspect-ratio: auto;
+      height: 540px;
+      overflow-y: auto;
+      overflow-x: hidden;
+      overscroll-behavior: contain;
+    }
+
+    .media-frame img {
+      display: block;
+      width: 100%;
+      height: auto;
+      cursor: zoom-in;
+    }
+
+    .media-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 12.5px;
+      color: var(--ink-muted);
+    }
+
+    .stage-info-col {
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      background: var(--surface);
+      min-width: 0;
+    }
+
+    .stage-info-col h3 {
+      font-family: var(--font-serif);
+      font-size: 19px;
+      margin: 0;
+      line-height: 1.28;
+    }
+
+    .stage-summary {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--ink-secondary);
+    }
+
+    .kv-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .kv-cell {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+      background: var(--surface-subtle);
+    }
+
+    .kv-k {
+      display: block;
+      font-size: 11.5px;
+      color: var(--ink-muted);
+      margin-bottom: 2px;
+    }
+
+    .kv-v {
+      display: block;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink);
+      word-break: break-word;
+    }
+
+    .kv-v.warn {
+      color: var(--amber);
+    }
+
+    .kv-v.fail {
+      color: var(--rose);
+    }
+
+    .fact-list {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 13px;
+      color: var(--ink-secondary);
+    }
+
+    .fact-list li {
+      margin-bottom: 5px;
+    }
+
+    .cmd-box {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface-subtle);
+      overflow: hidden;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .cmd-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--ink-muted);
+    }
+
+    .cmd-pre {
+      margin: 0;
+      padding: 10px 12px;
+      font-size: 12px;
+      line-height: 1.55;
+      color: var(--ink);
+      overflow-x: auto;
+      white-space: pre;
+    }
+
+    /* Tables & Structured Panels */
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+      text-align: left;
+    }
+
+    th, td {
+      padding: 10px 13px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    thead th {
+      background: var(--surface-subtle);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      white-space: nowrap;
+    }
+
+    .pill {
+      display: inline-block;
+      padding: 1px 7px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--ink-secondary);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      white-space: nowrap;
+    }
+
+    .pill-amber {
+      border-color: var(--amber-border);
+      background: var(--amber-soft);
+      color: var(--amber);
+    }
+
+    /* Segmented Tabs for Interfaces (CLI / MCP / HTTP) */
+    .seg-bar {
+      display: inline-flex;
+      flex-wrap: wrap;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface-subtle);
+      margin-bottom: 14px;
+      overflow: hidden;
+    }
+
+    .seg-btn {
+      padding: 7px 14px;
+      border: none;
+      border-right: 1px solid var(--border);
+      background: transparent;
+      color: var(--ink-secondary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .seg-btn:last-child {
+      border-right: none;
+    }
+
+    .seg-btn[aria-selected="true"] {
+      background: var(--surface);
+      color: var(--cobalt);
+      font-weight: 600;
+    }
+
+    .iface-panel[hidden] {
+      display: none;
+    }
+
+    /* Two-column editorial grid */
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      min-width: 0;
+    }
+
+    .panel h3 {
+      font-family: var(--font-serif);
+      font-size: 18px;
+      margin: 0 0 10px;
+    }
+
+    .panel p {
+      margin: 0 0 12px;
+      font-size: 13.5px;
+      color: var(--ink-secondary);
+    }
+
+    .panel p:last-child {
+      margin-bottom: 0;
+    }
+
+    /* Footer */
+    footer {
+      background: var(--surface);
+      padding: 32px 0 40px;
+      font-size: 13px;
+      color: var(--ink-muted);
+    }
+
+    .footer-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+      gap: 24px;
+      padding-bottom: 22px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 16px;
+    }
+
+    .suite-cards {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .suite-card {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      background: var(--surface-subtle);
+    }
+
+    .suite-card.current {
+      border-color: var(--teal-border);
+      background: var(--teal-soft);
+    }
+
+    .suite-card-title {
+      font-weight: 600;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 3px;
+    }
+
+    .suite-card-desc {
+      font-size: 12px;
+      color: var(--ink-muted);
+      margin: 0 0 6px;
+    }
+
+    .suite-card-links {
+      display: flex;
+      gap: 12px;
+      font-size: 12px;
+      font-family: var(--font-mono);
+    }
+
+    .footer-bottom {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 12.5px;
+    }
+
+    .footer-doc-links {
+      display: flex;
+      gap: 14px;
+      flex-wrap: wrap;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    /* Single-Layer Lightbox Modal */
+    .lightbox[hidden] {
+      display: none;
+    }
+
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(15, 19, 25, 0.84);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .lightbox-dialog {
+      width: min(1240px, 100%);
+      max-height: calc(100vh - 40px);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .lightbox-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-subtle);
+      flex-wrap: wrap;
+    }
+
+    .lightbox-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .lightbox-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .lightbox-body {
+      overflow: auto;
+      padding: 14px;
+      background: var(--canvas);
+      text-align: center;
+      flex: 1 1 auto;
+    }
+
+    .lightbox-body img {
+      display: inline-block;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      max-width: 100%;
+      height: auto;
+    }
+
+    .lightbox-body.fit-height img {
+      max-height: calc(100vh - 130px);
+      width: auto;
+      max-width: 100%;
+    }
+
+    .lightbox-body.full-width img {
+      width: 100%;
+      max-width: 1440px;
+      height: auto;
+      max-height: none;
+    }
+
+    /* Responsive Breakpoints */
+    @media (max-width: 980px) {
+      .kpi-ribbon {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .kpi-item:nth-child(3) {
+        border-right: none;
+      }
+      .kpi-item:nth-child(-n+3) {
+        border-bottom: 1px solid var(--border);
+      }
+      .stage-panel {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .stage-media-col {
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+      }
+      .two-col, .footer-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    @media (max-width: 640px) {
+      .container {
+        padding: 0 14px;
+      }
+      .hero {
+        padding: 28px 0 24px;
+      }
+      .nav-links {
+        display: none;
+      }
+      .kpi-ribbon {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .kpi-item {
+        border-right: 1px solid var(--border);
+        border-bottom: 1px solid var(--border);
+      }
+      .kpi-item:nth-child(2n) {
+        border-right: none;
+      }
+      .kpi-item:nth-last-child(-n+2) {
+        border-bottom: none;
+      }
+      .notice-banner {
+        grid-template-columns: 1fr;
+        gap: 6px;
+      }
+      .stage-tab {
+        flex: 1 1 50%;
+        border-bottom: 1px solid var(--border);
+      }
+      .media-frame.tall-scroll {
+        height: 420px;
+      }
+      .kv-grid, .suite-cards {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .notice-banner {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 6px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- 4-Suite Open-Source Ecosystem Ribbon -->
+  <div class="suite-bar" role="region" aria-label="Open-Source Protein and Drug Design Suite">
+    <div class="container suite-bar-inner">
+      <span class="suite-label"><a href="https://bio.xueguo.us/" style="color: inherit;">Open-Source Protein &amp; Drug Design Suite</a></span>
+      <nav class="suite-links" aria-label="Companion Tools">
+        <a class="suite-chip" href="https://bio.xueguo.us/">Suite Portal</a>
+        <a class="suite-chip" href="https://cihebiyql.github.io/figmol/">FigMOL</a>
+        <a class="suite-chip" href="https://cihebiyql.github.io/seqclone/">SeqClone</a>
+        <a class="suite-chip current" href="https://cihebiyql.github.io/figdock/" aria-current="page">FigDock (Current)</a>
+        <a class="suite-chip" href="https://cihebiyql.github.io/assaylink/">AssayLink</a>
+      </nav>
+    </div>
+  </div>
+
+  <!-- Sticky Editorial Topbar -->
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top">
+        <span class="brand-mark" aria-hidden="true">FD</span>
+        <span class="brand-name">FigDock</span>
+        <span class="brand-meta">v0.2.0 · MIT · Zero GPL</span>
+      </a>
+      <nav class="nav-links" aria-label="Page Sections">
+        <a href="#showcase">Showcase</a>
+        <a href="#pipeline">Pipeline</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#interfaces">CLI / MCP / API</a>
+        <a href="#install">Install</a>
+        <a href="#cite">Cite</a>
+      </nav>
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-sm" id="themeToggle" aria-pressed="false">Dark Theme</button>
+        <a class="btn btn-sm btn-primary" href="https://github.com/cihebiyql/figdock" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container">
+        <p class="eyebrow">Local-First AI-Native Molecular Docking &amp; Five-Stage CADD Affinity Funnel</p>
+        <h1>FigDock: Reproducible Molecular Docking, PoseBusters Gating &amp; Dry-Wet SAR Calibration</h1>
+        <p class="hero-lead">
+          Open-source (<code>MIT</code>, zero GPL runtime dependencies), local-first computational drug discovery workbench uniting receptor/ligand preparation, interactive 3D pocket boxing, multi-engine docking &amp; AI co-folding orchestration, real PoseBusters v0.6.5 physical gating, read-only AssayLink dry-wet SAR calibration, OpenFE RBFE perturbation networks, and FigMOL Studio handoff.
+        </p>
+        <p class="hero-zh" lang="zh-Hans">
+          <strong>中文定位</strong>：面向蛋白与小分子药物设计的开源本地优先（<code>127.0.0.1</code> 沙箱，支持 <code>--offline</code> 离线气隙）五阶段 CADD 亲和力漏斗工作台，零 GPL 运行时依赖；集成受体/配体预处理、交互式三维口袋定框、AutoDock Vina / Uni-Dock / Boltz-2 / Chai-1 多引擎与 Slurm 作业包、PoseBusters 物理硬门控、AssayLink 只读干湿实验 SAR 校准、OpenFE RBFE 网络规划及 FigMOL 一键交付，提供本地 Web Studio、14 个 CLI 子命令与 16 个 MCP 工具。
+        </p>
+
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#showcase">Inspect 5-Stage Showcase</a>
+          <a class="btn" href="https://github.com/cihebiyql/figdock/releases/tag/v0.2.0" target="_blank" rel="noopener noreferrer">Release v0.2.0</a>
+          <a class="btn" href="#install">Install Wheel / Source</a>
+          <a class="btn" href="https://github.com/cihebiyql/figdock" target="_blank" rel="noopener noreferrer">Browse Source on GitHub</a>
+          <a class="btn" href="./llms.txt">Read llms.txt</a>
+        </div>
+
+        <div class="kpi-ribbon" aria-label="Core System Inventory">
+          <div class="kpi-item">
+            <span class="kpi-val">6</span>
+            <span class="kpi-lbl">CC0 PDB Benchmarks</span>
+          </div>
+          <div class="kpi-item">
+            <span class="kpi-val">5</span>
+            <span class="kpi-lbl">CADD Funnel Stages</span>
+          </div>
+          <div class="kpi-item">
+            <span class="kpi-val">14</span>
+            <span class="kpi-lbl">Typer CLI Commands</span>
+          </div>
+          <div class="kpi-item">
+            <span class="kpi-val">16</span>
+            <span class="kpi-lbl">MCP Server Tools</span>
+          </div>
+          <div class="kpi-item">
+            <span class="kpi-val">21</span>
+            <span class="kpi-lbl">Local HTTP Routes</span>
+          </div>
+          <div class="kpi-item">
+            <span class="kpi-val">0</span>
+            <span class="kpi-lbl">GPL Runtime Deps</span>
+          </div>
+        </div>
+
+        <div class="notice-banner" role="note" aria-label="Static Showcase and Distribution Notice">
+          <span class="notice-tag">STATIC INTERACTIVE SHOWCASE</span>
+          <div>
+            <strong>No fabricated cloud backend:</strong> This GitHub Pages site previews verified screenshots and metrics captured from a real local <code>127.0.0.1</code> session. Full AutoDock Vina, Uni-Dock, Boltz-2, Chai-1, PoseBusters v0.6.5, OpenFE, and 16-tool MCP computation runs locally on your workstation or Slurm cluster. <strong>Release &amp; PyPI status:</strong> official <a href="https://github.com/cihebiyql/figdock/releases/tag/v0.2.0" target="_blank" rel="noopener noreferrer">GitHub Release <code>v0.2.0</code></a> ships prebuilt <code>.whl</code>, <code>.tar.gz</code>, and <code>SHA256SUMS.txt</code>; package <code>figdock</code> is not yet published on PyPI (HTTP 404) — install from the GitHub Release wheel or source below.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Static Showcase -->
+    <section class="block" id="showcase">
+      <div class="container">
+        <div class="section-head">
+          <h2>Interactive Static Showcase (5 Studio Stages)</h2>
+          <p class="section-note">Verified offline local capture on CC0 <code>3HTB</code> + <code>JZ4</code> series (<code>AutoDock Vina v1.2.7</code>, <code>exhaustiveness=4</code>, <code>PoseBusters v0.6.5</code>).</p>
+        </div>
+
+        <div class="showcase-shell">
+          <div class="stage-tabs" role="tablist" aria-label="FigDock Studio Stages">
+            <button type="button" class="stage-tab" role="tab" id="tab-stage-1" aria-selected="true" aria-controls="panel-stage-1" data-stage="1">
+              1. PrepWizard &amp; LigPrep
+              <span class="tab-sub">3HTB · 163 monomers · 12 variants</span>
+            </button>
+            <button type="button" class="stage-tab" role="tab" id="tab-stage-2" aria-selected="false" aria-controls="panel-stage-2" data-stage="2">
+              2. Pocket &amp; 3D Box
+              <span class="tab-sub">18×18×18 Å · 5832 Å³ · 73 res</span>
+            </button>
+            <button type="button" class="stage-tab" role="tab" id="tab-stage-3" aria-selected="false" aria-controls="panel-stage-3" data-stage="3">
+              3. Engines &amp; Jobs
+              <span class="tab-sub">Vina local · Boltz-2 remote bundle</span>
+            </button>
+            <button type="button" class="stage-tab" role="tab" id="tab-stage-4" aria-selected="false" aria-controls="panel-stage-4" data-stage="4">
+              4. PoseBusters &amp; SAR
+              <span class="tab-sub">10 PASS · 10 FAIL · r=0.840</span>
+            </button>
+            <button type="button" class="stage-tab" role="tab" id="tab-stage-5" aria-selected="false" aria-controls="panel-stage-5" data-stage="5">
+              5. OpenFE &amp; FigMOL
+              <span class="tab-sub">4 ligands · 6 edges · 3 cycles</span>
+            </button>
+          </div>
+
+          <!-- Stage 1 -->
+          <div class="stage-panel" role="tabpanel" id="panel-stage-1" aria-labelledby="tab-stage-1">
+            <div class="stage-media-col">
+              <div class="media-frame">
+                <img
+                  src="./assets/01-prep-receptor-ligands.png"
+                  alt="FigDock Studio Stage 1: 3HTB receptor preparation with pdb2pqr+propka and 12 enumerated JZ4 ligand variants"
+                  width="1440"
+                  height="900"
+                  data-lightbox-title="Stage 1 · PrepWizard &amp; LigPrep (1440 × 900)"
+                  data-lightbox-tall="false"
+                />
+              </div>
+              <div class="media-bar">
+                <span>Captured locally on <code>127.0.0.1</code> · Air-Gap Offline · <code>1440 × 900</code></span>
+                <button type="button" class="btn btn-sm js-open-lightbox" data-img="./assets/01-prep-receptor-ligands.png" data-title="Stage 1 · PrepWizard &amp; LigPrep (1440 × 900)" data-tall="false">Inspect Full-Res Screenshot</button>
+              </div>
+            </div>
+            <div class="stage-info-col">
+              <h3>1. Receptor &amp; Ligand Preparation</h3>
+              <p class="stage-summary">
+                Cleans <code>3HTB</code> (T4 Lysozyme L99A + 2-propylphenol <code>JZ4</code>) via <code>gemmi</code> + <code>pdb2pqr+propka</code> at pH <code>7.4</code>, compiles Meeko PDBQT, and enumerates 4 input SMILES with <code>Dimorphite-DL</code> and non-destructive MedChem alert tagging.
+              </p>
+              <div class="kv-grid">
+                <div class="kv-cell"><span class="kv-k">Receptor Status</span><span class="kv-v">3HTB (pdb2pqr+propka)</span></div>
+                <div class="kv-cell"><span class="kv-k">Valid Meeko Monomers</span><span class="kv-v">163 · 1 extracted ligand</span></div>
+                <div class="kv-cell"><span class="kv-k">Enumerated Variants</span><span class="kv-v">12 total (Clean: 6 · Alert: 6)</span></div>
+                <div class="kv-cell"><span class="kv-k">Alert Breakdown / Speed</span><span class="kv-v">Warhead: 6 · Stereo?: 4 · 0.228s</span></div>
+              </div>
+              <ul class="fact-list">
+                <li>Input SMILES: <code>JZ4_native</code>, <code>JZ4_butyl</code>, <code>JZ4_4F</code>, <code>JZ4_charged_amine</code>.</li>
+                <li><code>JZ4_native_p1_t1_s1</code> (<code>Q +0</code>, MW <code>136.19</code>, RotB <code>2</code>, LogP <code>2.34</code>) is <code>CLEAN</code>; keto tautomer <code>JZ4_native_p1_t2_s1</code> (LogP <code>2.24</code>) is flagged <code>Warhead:michael_enone</code>.</li>
+                <li><code>JZ4_4F_p1_t1_s1</code> (<code>Q -1</code>, MW <code>153.18</code>, LogP <code>1.85</code>) and <code>JZ4_4F_p2_t1_s1</code> (<code>Q +0</code>, MW <code>154.18</code>, LogP <code>2.48</code>) retain both pH <code>7.4</code> microstates.</li>
+              </ul>
+              <div class="cmd-box">
+                <div class="cmd-head">
+                  <span>Local CLI (PowerShell 5.1 / Bash)</span>
+                  <button type="button" class="btn btn-sm js-copy" data-copy-target="cmd-s1">Copy Command</button>
+                </div>
+                <pre class="cmd-pre" id="cmd-s1">figdock prep-receptor 3HTB -o ./demo_run/rec --ph 7.4
+figdock prep-ligands ./ligands.smi -o ./demo_run/ligs --ph 7.4</pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- Stage 2 -->
+          <div class="stage-panel" role="tabpanel" id="panel-stage-2" aria-labelledby="tab-stage-2" hidden>
+            <div class="stage-media-col">
+              <div class="media-frame">
+                <img
+                  src="./assets/02-pocket-3d-box.png"
+                  alt="FigDock Studio Stage 2: Interactive 3D pocket canvas showing 3HTB receptor backbone, 18x18x18 Angstrom box, and 73 enclosed pocket residues"
+                  width="1440"
+                  height="900"
+                  loading="lazy"
+                  data-lightbox-title="Stage 2 · Pocket &amp; 3D Box (1440 × 900)"
+                  data-lightbox-tall="false"
+                />
+              </div>
+              <div class="media-bar">
+                <span>Interactive 3D PocketCanvas3D · Method <code>reference_ligand</code> · <code>1440 × 900</code></span>
+                <button type="button" class="btn btn-sm js-open-lightbox" data-img="./assets/02-pocket-3d-box.png" data-title="Stage 2 · Pocket &amp; 3D Box (1440 × 900)" data-tall="false">Inspect Full-Res Screenshot</button>
+              </div>
+            </div>
+            <div class="stage-info-col">
+              <h3>2. Pocket &amp; Interactive 3D Search Box</h3>
+              <p class="stage-summary">
+                Computes the docking search box around the extracted native <code>JZ4</code> ligand in <code>3HTB</code>, previews the receptor Cα trace and docked ligand inside the wireframe cube, and lists every box-enclosed residue.
+              </p>
+              <div class="kv-grid">
+                <div class="kv-cell"><span class="kv-k">Box Center (Å)</span><span class="kv-v">(22.924, -25.375, -2.76)</span></div>
+                <div class="kv-cell"><span class="kv-k">Box Dimensions</span><span class="kv-v">18 × 18 × 18 Å</span></div>
+                <div class="kv-cell"><span class="kv-k">Method &amp; Volume</span><span class="kv-v">reference_ligand · 5832 Å³</span></div>
+                <div class="kv-cell"><span class="kv-k">Enclosed Pocket Residues</span><span class="kv-v">73 residues (e.g., ALA A:99)</span></div>
+              </div>
+              <ul class="fact-list">
+                <li>HUD confirmation: <code>3HTB | Box (22.9, -25.4, -2.8) 18x18x18 A | Drag / Arrows</code>.</li>
+                <li>Displayed enclosed residue chips include <code>ILE A:3</code>, <code>PHE A:4</code>, <code>ALA A:74</code>, <code>VAL A:75</code>, <code>LEU A:84</code>, <code>VAL A:87</code>, <code>LEU A:91</code>, <code>ALA A:98</code>, and <code>ALA A:99</code>.</li>
+                <li>Supports automatic reference-ligand AABB, blind cavity detection, manual coordinate sliders, and <code>chain:seq</code> wrapping (<code>A:99,A:102,A:111</code>).</li>
+              </ul>
+              <div class="cmd-box">
+                <div class="cmd-head">
+                  <span>Local CLI (PowerShell 5.1 / Bash)</span>
+                  <button type="button" class="btn btn-sm js-copy" data-copy-target="cmd-s2">Copy Command</button>
+                </div>
+                <pre class="cmd-pre" id="cmd-s2">figdock pocket ./demo_run/rec/receptor_clean.cif --ref-ligand ./demo_run/rec/native_ligand.sdf --padding 4.0</pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- Stage 3 -->
+          <div class="stage-panel" role="tabpanel" id="panel-stage-3" aria-labelledby="tab-stage-3" hidden>
+            <div class="stage-media-col">
+              <div class="media-frame">
+                <img
+                  src="./assets/03-engines-job-ledger.png"
+                  alt="FigDock Studio Stage 3: Dual-paradigm engine selector with AutoDock Vina Local Ready, Boltz-2 Remote Bundle Only, and SQLite job ledger"
+                  width="1440"
+                  height="900"
+                  loading="lazy"
+                  data-lightbox-title="Stage 3 · Engines &amp; SQLite Job Ledger (1440 × 900)"
+                  data-lightbox-tall="false"
+                />
+              </div>
+              <div class="media-bar">
+                <span>Honest Engine Availability Probe &amp; SQLite Job Ledger · <code>1440 × 900</code></span>
+                <button type="button" class="btn btn-sm js-open-lightbox" data-img="./assets/03-engines-job-ledger.png" data-title="Stage 3 · Engines &amp; SQLite Job Ledger (1440 × 900)" data-tall="false">Inspect Full-Res Screenshot</button>
+              </div>
+            </div>
+            <div class="stage-info-col">
+              <h3>3. Dual-Paradigm Engines &amp; SQLite Ledger</h3>
+              <p class="stage-summary">
+                Probes real engine binaries without fabricating scores: <code>AutoDock Vina</code> executes locally, while GPU co-folding and external engines cleanly report <code>Remote Bundle Only</code> and export Slurm job bundles.
+              </p>
+              <div class="kv-grid">
+                <div class="kv-cell"><span class="kv-k">AutoDock Vina (Apache-2.0)</span><span class="kv-v">Local Ready</span></div>
+                <div class="kv-cell"><span class="kv-k">Uni-Dock / Boltz-2 / Chai-1 / GNINA</span><span class="kv-v warn">Remote Bundle Only</span></div>
+                <div class="kv-cell"><span class="kv-k">Job 1 (Boltz-2 Bundle)</span><span class="kv-v">fd_27d03854b249 · exported_remote</span></div>
+                <div class="kv-cell"><span class="kv-k">Job 2 (Local Vina)</span><span class="kv-v">fd_eaf566e14639 · done · 100%</span></div>
+              </div>
+              <ul class="fact-list">
+                <li>Shown run settings: Backend Mode <code>Auto</code>, Target GPU Profile <code>RTX 4090 (24 GB)</code>, Scoring Function <code>Vina</code>, Exhaustiveness <code>4</code>, Multi-Start Seeds <code>1</code>.</li>
+                <li>Exported Boltz-2 bundle path <code>run_boltz2_42/fd_27d03854b249</code> links directly into Step 4 SHA-256 checksum ingestion.</li>
+                <li>GNINA is strictly an optional user-installed external CLI (zero GPL/OpenBabel bundling by FigDock).</li>
+              </ul>
+              <div class="cmd-box">
+                <div class="cmd-head">
+                  <span>Local CLI (PowerShell 5.1 / Bash)</span>
+                  <button type="button" class="btn btn-sm js-copy" data-copy-target="cmd-s3">Copy Command</button>
+                </div>
+                <pre class="cmd-pre" id="cmd-s3">figdock engines
+figdock dock -r 3HTB -l ./ligands.smi -o ./demo_run/vina -e vina --scoring vina --exhaustiveness 4 --seed 2026
+figdock dock -r 3HTB -l ./ligands.smi -o ./demo_run/boltz2 -e boltz2 --mode remote_bundle --gpu-profile rtx4090</pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- Stage 4 (Tall 1440x2222 Scrollable Viewport + Lightbox) -->
+          <div class="stage-panel" role="tabpanel" id="panel-stage-4" aria-labelledby="tab-stage-4" hidden>
+            <div class="stage-media-col">
+              <div class="media-frame tall-scroll" tabindex="0" aria-label="Scrollable full-height capture of Stage 4 PoseBusters and SAR calibration">
+                <img
+                  src="./assets/04-posebusters-sar-calibration.png"
+                  alt="FigDock Studio Stage 4: PoseBusters v0.6.5 hard gate ranking table (10 PASS, 10 FAIL) and AssayLink dry-wet SAR calibration scatter and ROC plots"
+                  width="1440"
+                  height="2222"
+                  loading="lazy"
+                  data-lightbox-title="Stage 4 · PoseBusters v0.6.5 Hard Gate &amp; AssayLink SAR Calibration (1440 × 2222)"
+                  data-lightbox-tall="true"
+                />
+              </div>
+              <div class="media-bar">
+                <span>Tall view (<code>1440 × 2222</code>) — scroll inside frame or open Lightbox without cropping</span>
+                <button type="button" class="btn btn-sm js-open-lightbox" data-img="./assets/04-posebusters-sar-calibration.png" data-title="Stage 4 · PoseBusters v0.6.5 Hard Gate &amp; AssayLink SAR Calibration (1440 × 2222)" data-tall="true">Inspect Full-Height Plate</button>
+              </div>
+            </div>
+            <div class="stage-info-col">
+              <h3>4. PoseBusters Hard Gate &amp; Dry-Wet SAR</h3>
+              <p class="stage-summary">
+                Applies real <code>PoseBusters v0.6.5</code> physical gating (demoting non-flat tautomers below passing hits) and correlates live Vina scores against read-only AssayLink wet-lab <code>KD</code> data (<code>assaylink.figmol_wetlab_overlay.v1</code>, well <code>A1</code>).
+              </p>
+              <div class="kv-grid">
+                <div class="kv-cell"><span class="kv-k">Rank #1 (PASS · Pareto)</span><span class="kv-v">JZ4_native_p1_t1_s1 · -7.22 kcal/mol</span></div>
+                <div class="kv-cell"><span class="kv-k">#1 ΔSASA / Ref RMSD</span><span class="kv-v">298.8 Å² · 0.45 Å</span></div>
+                <div class="kv-cell"><span class="kv-k">Hard Gate Demotion</span><span class="kv-v fail">#11–#20 FAIL (ring non-flatness)</span></div>
+                <div class="kv-cell"><span class="kv-k">AssayLink SAR (n=4, KD)</span><span class="kv-v">ρ=0.400 · r=0.840 · RMSE=2.22</span></div>
+              </div>
+              <ul class="fact-list">
+                <li>Top <code>PASS</code> Pareto frontier: <code>#1 JZ4_native_p1_t1_s1</code> (<code>-7.22</code>, RMSD <code>0.45 Å</code>), <code>#2 JZ4_4F_p2_t1_s1</code> (<code>-7.20</code>, ΔSASA <code>313.2 Å²</code>, RMSD <code>0.57 Å</code>), <code>#5 JZ4_butyl_p1_t1_s1</code> (<code>-6.91</code>, ΔSASA <code>320.6 Å²</code>), <code>#7 JZ4_charged_amine_p1_t1_s1</code> (<code>-5.39</code>, ΔSASA <code>346.4 Å²</code>, <code>1</code> H-bond).</li>
+                <li><code>#12 JZ4_native_p1_t2_s1</code> (<code>-7.12 kcal/mol</code>, RMSD <code>0.44 Å</code>) is demoted for <code>non-aromatic_ring_non-flatness</code> rather than silently ranked above valid poses.</li>
+                <li>AssayLink SAR (<code>Provenance: live_figdock_poses</code>, Active <code>≤ 1000 nM</code>): <code>ROC-AUC=1.000</code>, <code>EF@10%=1.33x</code>, <code>EF@20%=1.33x (3A/1I)</code>; <code>QC Excluded = 1</code> (<code>JZ4_censored_ctrl</code>, left-censored <code>&lt;=50 nM</code>) explicitly logged with zero silent drops. Single demo run (<code>n=4</code>), not a benchmark accuracy claim.</li>
+              </ul>
+              <div class="cmd-box">
+                <div class="cmd-head">
+                  <span>Local CLI (PowerShell 5.1 / Bash)</span>
+                  <button type="button" class="btn btn-sm js-copy" data-copy-target="cmd-s4">Copy Command</button>
+                </div>
+                <pre class="cmd-pre" id="cmd-s4">figdock consensus -r ./demo_run/rec/receptor_clean.cif ./demo_run/vina/poses/*.sdf --hard-pb-gate
+figdock calibrate-sar ./assaylink_overlay.json -s ./demo_run/vina/figdock_scores.json -o ./demo_run/sar --modality auto --score-metric vina_kcal_mol</pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- Stage 5 -->
+          <div class="stage-panel" role="tabpanel" id="panel-stage-5" aria-labelledby="tab-stage-5" hidden>
+            <div class="stage-media-col">
+              <div class="media-frame">
+                <img
+                  src="./assets/05-openfe-rbfe-handoff.png"
+                  alt="FigDock Studio Stage 5: OpenFE MIT RBFE perturbation network with 4 ligands, 6 iso-charge green edges, 3 thermodynamic cycles, and FigMOL Studio triage bundle handoff"
+                  width="1440"
+                  height="900"
+                  loading="lazy"
+                  data-lightbox-title="Stage 5 · OpenFE RBFE Network &amp; FigMOL Studio Handoff (1440 × 900)"
+                  data-lightbox-tall="false"
+                />
+              </div>
+              <div class="media-bar">
+                <span>OpenFE (MIT) RBFE Graph &amp; FigMOL Triage Bundle · <code>1440 × 900</code></span>
+                <button type="button" class="btn btn-sm js-open-lightbox" data-img="./assets/05-openfe-rbfe-handoff.png" data-title="Stage 5 · OpenFE RBFE Network &amp; FigMOL Studio Handoff (1440 × 900)" data-tall="false">Inspect Full-Res Screenshot</button>
+              </div>
+            </div>
+            <div class="stage-info-col">
+              <h3>5. OpenFE RBFE Bridge &amp; FigMOL Handoff</h3>
+              <p class="stage-summary">
+                Plans an <code>MST + Cycle Closure</code> perturbation network for OpenFE (MIT) with thermodynamic cycle-closure auditing, iso-charge splitting option, and one-click export to <code>FigMOL Studio</code>.
+              </p>
+              <div class="kv-grid">
+                <div class="kv-cell"><span class="kv-k">Graph Topology</span><span class="kv-v">MST_CYCLE_CLOSURE (4 lig, 6 edges)</span></div>
+                <div class="kv-cell"><span class="kv-k">Thermodynamic Cycles</span><span class="kv-v">3 cycles · 3 redundant edges</span></div>
+                <div class="kv-cell"><span class="kv-k">Cycle Coverage</span><span class="kv-v">100% · all edges iso-charge safe</span></div>
+                <div class="kv-cell"><span class="kv-k">Handoff Format</span><span class="kv-v">figdock.triage_sidecar.v1</span></div>
+              </div>
+              <ul class="fact-list">
+                <li>Graph nodes: <code>JZ4_native_</code> (<code>Q=+0 | 10HA</code>), <code>JZ4_4F_p2_t</code> (<code>Q=+0 | 11HA</code>), <code>JZ4_butyl_p</code> (<code>Q=+0 | 11HA</code>), and <code>JZ4_charged</code> (<code>Q=+0 | 12HA</code>), connected by green iso-charge edges (<code>dH=1</code> to <code>dH=3</code>).</li>
+                <li>Flags net-charge changes (<code>Δcharge != 0</code>) and macrocycle perturbations automatically with red-light pre-flight warnings.</li>
+                <li>Packages Top-20 poses as clean complex mmCIFs + SDFs + sidecar metrics + formula-safe CSV + SAR SVG + <code>docking_recipe.yaml</code> + <code>methods.txt</code> for <code>figmol triage &lt;dir&gt;</code>.</li>
+              </ul>
+              <div class="cmd-box">
+                <div class="cmd-head">
+                  <span>Local CLI (PowerShell 5.1 / Bash)</span>
+                  <button type="button" class="btn btn-sm js-copy" data-copy-target="cmd-s5">Copy Command</button>
+                </div>
+                <pre class="cmd-pre" id="cmd-s5">figdock openfe-export ./demo_run/vina/top_poses/*.sdf -r ./demo_run/rec/receptor_clean.cif -o ./demo_run/openfe --topology mst_cycle_closure
+figdock handoff-figmol -r ./demo_run/rec/receptor_clean.cif ./demo_run/vina/top_poses/*.sdf -o ./demo_run/figmol_bundle</pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Five-Stage Architecture -->
+    <section class="block" id="pipeline">
+      <div class="container">
+        <div class="section-head">
+          <h2>Five-Stage CADD Affinity Funnel</h2>
+          <p class="section-note">Commercial-safe permissive &amp; weak-copyleft stack — zero GPL runtime dependencies or bundled binaries.</p>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Stage</th>
+                <th>Core Engines &amp; Methods</th>
+                <th>Accepted Inputs</th>
+                <th>Verified Outputs</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>1. PrepWizard &amp; LigPrep</strong></td>
+                <td><code>gemmi</code> (MPL-2.0) altloc/metal/cofactor protection, metal coordination QC, <code>PDB2PQR+PROPKA</code> / <code>Hydride</code>, <code>RDKit</code> + <code>Dimorphite-DL v2.1.0</code>, PAINS/Brenk/warhead quarantine, <code>ETKDGv3/MMFF94s</code>, <code>Meeko&gt;=0.9.0</code> (LGPL-2.1).</td>
+                <td>Local <code>.cif</code>/<code>.pdb</code>, 6 CC0 benchmarks, optional 4-char RCSB ID; SMILES, <code>.smi</code>, <code>.csv</code>, <code>.sdf</code>, <code>.mol2</code>.</td>
+                <td><code>receptor_clean.cif</code>, rigid/flex <code>.pdbqt</code>, native ligand <code>.sdf</code>, 3D <code>prepared_ligands.sdf</code>, quarantine ledger.</td>
+              </tr>
+              <tr>
+                <td><strong>2. Pocket &amp; 3D Box</strong></td>
+                <td>Reference-ligand AABB, <code>(chain, auth_seq, icode)</code> selection, manual sliders, external <code>fpocket</code>/<code>P2Rank</code>, or <code>Gemmi + SciPy</code> buried-cavity alpha-voxel fallback.</td>
+                <td>Prepared receptor + reference ligand, residue selectors, manual center/size, or blind cavity mode.</td>
+                <td>Box center &amp; size (Å), box volume (Å³), enclosed pocket residue list, interactive 3D canvas preview.</td>
+              </tr>
+              <tr>
+                <td><strong>3. Multi-Engine &amp; Ledger</strong></td>
+                <td>AutoDock Vina v1.2.7 (Apache-2.0), Uni-Dock (Apache-2.0), Boltz-2 (MIT), Chai-1 (Apache-2.0), optional user-installed GNINA CLI (<code>shell=False</code>), persistent SQLite job store.</td>
+                <td>Prepared receptor + ligands + pocket box + GPU profile (<code>cpu</code>, <code>rtx3080</code>, <code>rtx4090</code>, <code>a100</code>).</td>
+                <td>Local pose <code>.sdf</code> + SQLite ledger, or self-contained SSH/Slurm <code>remote_bundle</code> with SHA-256 sealing script.</td>
+              </tr>
+              <tr>
+                <td><strong>4. PoseBusters &amp; SAR</strong></td>
+                <td><code>PoseBusters v0.6.5</code> hard gate, Shrake–Rupley <code>rdFreeSASA</code> ΔSASA, H-bond geometry (≥120°), symmetry-aware RMSD, Kabsch Cα dual-paradigm consensus, SHA-256 bundle verify, read-only AssayLink SAR calibration.</td>
+                <td>Docked pose <code>.sdf</code>s, returned <code>remote_bundle</code> (<code>outputs/outputs.sha256</code>), AssayLink JSON / <code>Kd</code>/<code>Ki</code>/<code>IC50</code>/<code>EC50</code> CSV.</td>
+                <td>Pass/fail physical diagnostics, Pareto/ordinal ranking (strictly unit-separated), calibration metrics &amp; scatter/ROC SVG.</td>
+              </tr>
+              <tr>
+                <td><strong>5. OpenFE &amp; FigMOL</strong></td>
+                <td><code>mst</code> / <code>star</code> / <code>mst_cycle_closure</code> RBFE graph (<code>Kartograf</code> or honest <code>rdkit_2d_mcs_fallback</code>), cycle-closure audit, <code>--partition-by-charge</code>, <code>openfe gather</code> import, FigMOL sidecar packager.</td>
+                <td>Ranked or prepared ligand <code>.sdf</code> files + clean receptor structure.</td>
+                <td><code>openfe_project/</code> (<code>run_openfe_planned.py</code>, Slurm script, SVG) &amp; <code>figdock_triage_bundle/</code> for <code>figmol triage</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6 Built-in CC0 Benchmarks -->
+    <section class="block" id="benchmarks">
+      <div class="container">
+        <div class="section-head">
+          <h2>Built-in CC0 Benchmark Suite (6 wwPDB Complexes)</h2>
+          <p class="section-note">Bundled offline under CC0 1.0 Universal Public Domain Dedication — ready immediately in air-gap mode.</p>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>PDB ID</th>
+                <th>Target Complex</th>
+                <th>Native Ligand / Cofactor</th>
+                <th>Validation Role</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>1M17</code></td>
+                <td>Human EGFR Tyrosine Kinase Domain</td>
+                <td><code>AQ4</code> (Erlotinib, 10 rotatable bonds)</td>
+                <td>Flexible kinase receptor prep, Vina redocking &amp; PoseBusters gating</td>
+              </tr>
+              <tr>
+                <td><code>3HTB</code></td>
+                <td>T4 Lysozyme L99A Engineered Cavity</td>
+                <td><code>JZ4</code> (2-propylphenol)</td>
+                <td>Hydrophobic cavity prep, buffer cleaning, Vina redocking &amp; end-to-end showcase</td>
+              </tr>
+              <tr>
+                <td><code>1AZM</code></td>
+                <td>Human Carbonic Anhydrase II</td>
+                <td><code>AZM</code> (Acetazolamide) + Catalytic <code>ZN2+</code></td>
+                <td>Catalytic <code>Zn²⁺</code> protection, automatic Zn-His protonation lock &amp; coordination QC</td>
+              </tr>
+              <tr>
+                <td><code>1A4G</code></td>
+                <td>Influenza Neuraminidase</td>
+                <td><code>ZMR</code> (Zanamivir, zwitterion) + Catalytic <code>CA2+</code></td>
+                <td>Polar charged pocket &amp; catalytic <code>Ca²⁺</code> preservation</td>
+              </tr>
+              <tr>
+                <td><code>1HVR</code></td>
+                <td>HIV-1 Protease Homodimer</td>
+                <td><code>XK2</code> (cyclic urea inhibitor, 46 heavy atoms)</td>
+                <td>Symmetric homodimer interface &amp; large cyclic ligand preparation</td>
+              </tr>
+              <tr>
+                <td><code>1A3N</code></td>
+                <td>Human Deoxyhemoglobin Tetramer</td>
+                <td><code>HEM</code> (4× Heme cofactor with <code>FE</code>)</td>
+                <td>Multi-chain tetramer &amp; explicit heme cofactor/iron protection</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- CLI / MCP / Local HTTP Interfaces -->
+    <section class="block" id="interfaces">
+      <div class="container">
+        <div class="section-head">
+          <h2>Interfaces at a Glance: 14 CLI · 16 MCP · 21 HTTP Routes</h2>
+          <p class="section-note">Unified programmatic surface backed by the same local <code>FigDockEngine</code> and workspace path jail.</p>
+        </div>
+
+        <div class="seg-bar" role="tablist" aria-label="Interface Reference">
+          <button type="button" class="seg-btn" role="tab" id="iface-tab-cli" aria-selected="true" aria-controls="iface-panel-cli" data-iface="cli">14 CLI Commands</button>
+          <button type="button" class="seg-btn" role="tab" id="iface-tab-mcp" aria-selected="false" aria-controls="iface-panel-mcp" data-iface="mcp">16 MCP Tools</button>
+          <button type="button" class="seg-btn" role="tab" id="iface-tab-http" aria-selected="false" aria-controls="iface-panel-http" data-iface="http">21 Local HTTP Routes</button>
+        </div>
+
+        <div class="iface-panel" role="tabpanel" id="iface-panel-cli" aria-labelledby="iface-tab-cli">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Command (<code>figdock</code>)</th>
+                  <th>Function</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td class="mono">01</td><td><code>figdock version</code></td><td>Print installed FigDock package version.</td></tr>
+                <tr><td class="mono">02</td><td><code>figdock engines [--json]</code></td><td>Probe local availability, licenses &amp; hardware for Vina, Uni-Dock, Boltz-2, Chai-1, GNINA, OpenMM &amp; OpenFE.</td></tr>
+                <tr><td class="mono">03</td><td><code>figdock open [--port 8767] [--offline]</code></td><td>Launch local-first React/FastAPI Studio strictly on <code>127.0.0.1</code>.</td></tr>
+                <tr><td class="mono">04</td><td><code>figdock prep-receptor &lt;INPUT&gt; [-o DIR] [--ph 7.4]</code></td><td>Clean receptor, protect metals/cofactors, run coordination QC, protonate &amp; compile Meeko PDBQT.</td></tr>
+                <tr><td class="mono">05</td><td><code>figdock prep-ligands &lt;INPUT&gt; [-o DIR] [--ph 7.4]</code></td><td>Desalt, Dimorphite-DL protonation, MedChem quarantine, 3D ETKDGv3/MMFF94s &amp; Meeko PDBQT.</td></tr>
+                <tr><td class="mono">06</td><td><code>figdock pocket &lt;RECEPTOR&gt; [--ref-ligand | --residues | --blind]</code></td><td>Define docking box via reference ligand, residue selectors, manual coordinates, or cavity detection.</td></tr>
+                <tr><td class="mono">07</td><td><code>figdock dock -r &lt;REC&gt; -l &lt;LIGS&gt; [-e ENGINE] [--mode ...]</code></td><td>Execute end-to-end docking/co-folding locally or export a Slurm <code>remote_bundle</code>.</td></tr>
+                <tr><td class="mono">08</td><td><code>figdock validate -r &lt;REC&gt; -p &lt;POSE_SDF&gt; [--ref REF]</code></td><td>Run PoseBusters v0.6.5 validation, Shrake–Rupley buried ΔSASA &amp; symmetry-aware RMSD.</td></tr>
+                <tr><td class="mono">09</td><td><code>figdock consensus -r &lt;REC&gt; &lt;POSE_SDFS...&gt; [--hard-pb-gate]</code></td><td>Validate poses and emit scale-separated Pareto &amp; average-rank consensus ranking.</td></tr>
+                <tr><td class="mono">10</td><td><code>figdock openfe-export &lt;LIGAND_SDFS...&gt; [--topology ...]</code></td><td>Build OpenFE RBFE perturbation graph, cycle-closure audit, iso-charge split &amp; cluster package.</td></tr>
+                <tr><td class="mono">11</td><td><code>figdock calibrate-sar &lt;ASSAY_FILE&gt; [-s SCORES_JSON]</code></td><td>Calibrate FigDock scores against read-only AssayLink wet-lab <code>Kd</code>/<code>Ki</code>/<code>IC50</code>/<code>EC50</code> records.</td></tr>
+                <tr><td class="mono">12</td><td><code>figdock collect-bundle &lt;BUNDLE_DIR&gt; [--require-seal] [--ingest]</code></td><td>Verify SHA-256 seal (<code>outputs/outputs.sha256</code>) of a returned HPC bundle and optionally ingest poses.</td></tr>
+                <tr><td class="mono">13</td><td><code>figdock handoff-figmol -r &lt;REC&gt; &lt;POSE_SDFS...&gt; [-o DIR]</code></td><td>Export <code>figdock_triage_bundle</code> (<code>figdock.triage_sidecar.v1</code>) for <code>figmol triage &lt;dir&gt;</code>.</td></tr>
+                <tr><td class="mono">14</td><td><code>figdock mcp-install &lt;claude|cursor|codex&gt;</code></td><td>Generate copy-pasteable MCP client configuration for <code>figdock-mcp</code>.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="iface-panel" role="tabpanel" id="iface-panel-mcp" aria-labelledby="iface-tab-mcp" hidden>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>MCP Tool (<code>figdock-mcp</code>)</th>
+                  <th>Capability</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td class="mono">01</td><td><code>check_engines</code></td><td>Probe local availability, licenses &amp; compute hardware for all docking/co-folding engines.</td></tr>
+                <tr><td class="mono">02</td><td><code>prepare_receptor</code></td><td>Clean receptor, protect metals/cofactors, protonate at target pH &amp; compile Meeko PDBQT.</td></tr>
+                <tr><td class="mono">03</td><td><code>prepare_ligands</code></td><td>Desalt, Dimorphite-DL protonation, MedChem flagging/quarantine, 3D conformers &amp; PDBQT.</td></tr>
+                <tr><td class="mono">04</td><td><code>define_pocket_box</code></td><td>Define search box (<code>reference_ligand</code>, <code>residue_selection</code>, <code>manual</code>, or <code>blind</code>).</td></tr>
+                <tr><td class="mono">05</td><td><code>detect_pockets</code></td><td>Auto-detect druggable cavities (<code>fpocket</code>/<code>P2Rank</code> or 3D geometric alpha-voxel fallback).</td></tr>
+                <tr><td class="mono">06</td><td><code>submit_docking_job</code></td><td>Submit persistent SQLite docking/co-folding job or export Slurm <code>remote_bundle</code>.</td></tr>
+                <tr><td class="mono">07</td><td><code>get_job_status</code></td><td>Read persistent job state, progress percentage, log tail &amp; output paths.</td></tr>
+                <tr><td class="mono">08</td><td><code>list_jobs</code></td><td>List recent jobs stored in the local SQLite ledger.</td></tr>
+                <tr><td class="mono">09</td><td><code>cancel_job</code></td><td>Cancel a queued or running job and cleanly terminate its subprocess tree.</td></tr>
+                <tr><td class="mono">10</td><td><code>validate_poses</code></td><td>Run PoseBusters v0.6.5 gating, Shrake–Rupley ΔSASA, H-bond geometry &amp; RMSD.</td></tr>
+                <tr><td class="mono">11</td><td><code>rank_consensus</code></td><td>Compute scale-separated Pareto frontier &amp; tie-safe average-rank consensus leaderboard.</td></tr>
+                <tr><td class="mono">12</td><td><code>export_openfe_network</code></td><td>Generate OpenFE RBFE perturbation graph, cycle/charge audit &amp; <code>run_openfe_planned.py</code>.</td></tr>
+                <tr><td class="mono">13</td><td><code>calibrate_sar</code></td><td>Correlate docking scores against read-only AssayLink wet-lab <code>Kd</code>/<code>Ki</code>/<code>IC50</code>/<code>EC50</code> data.</td></tr>
+                <tr><td class="mono">14</td><td><code>collect_remote_bundle</code></td><td>Verify <code>outputs/outputs.sha256</code> seal and ingest returned HPC/Slurm poses.</td></tr>
+                <tr><td class="mono">15</td><td><code>export_figmol_bundle</code></td><td>Export Top-N poses into a <code>figmol triage</code>-compatible sidecar directory.</td></tr>
+                <tr><td class="mono">16</td><td><code>export_report</code></td><td>Emit reproducible delivery pack (<code>docking_recipe.yaml</code>, <code>methods.txt</code>, CSV, SAR SVG).</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="iface-panel" role="tabpanel" id="iface-panel-http" aria-labelledby="iface-tab-http" hidden>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Group</th>
+                  <th>Count</th>
+                  <th>Routes (Strictly Bound to <code>127.0.0.1</code>)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Public / Static Read-Only</strong></td>
+                  <td class="mono">5 + assets</td>
+                  <td>
+                    <code>GET /</code>, <code>GET /api/health</code>, <code>GET /robots.txt</code>, <code>GET /sitemap.xml</code>, <code>GET /llms.txt</code> (plus <code>/assets/*</code> static bundle mount).
+                  </td>
+                </tr>
+                <tr>
+                  <td><strong>Token-Protected API</strong><br /><span class="pill">X-FigDock-Token + X-FigDock-Session</span></td>
+                  <td class="mono">16</td>
+                  <td>
+                    <code>GET /api/engines</code>, <code>GET /api/benchmark/{benchmark_id}</code>, <code>POST /api/prep/receptor</code>, <code>POST /api/prep/receptor-upload</code>, <code>POST /api/prep/ligands</code>, <code>POST /api/pocket/define</code>, <code>GET /api/preview/coords</code>, <code>POST /api/jobs/dock</code>, <code>GET /api/jobs</code>, <code>GET /api/jobs/{job_id}</code>, <code>POST /api/jobs/{job_id}/cancel</code>, <code>POST /api/validate/rank</code>, <code>POST /api/openfe/export</code>, <code>POST /api/sar/calibrate</code>, <code>POST /api/bundles/collect</code>, <code>POST /api/handoff/figmol</code>.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Install & Privacy Boundary -->
+    <section class="block" id="install">
+      <div class="container">
+        <div class="section-head">
+          <h2>GitHub Release v0.2.0 Installation &amp; Offline Privacy Boundary</h2>
+          <p class="section-note">Install from the <a href="https://github.com/cihebiyql/figdock/releases/tag/v0.2.0" target="_blank" rel="noopener noreferrer">GitHub Release <code>v0.2.0</code></a> wheel or from source on Python 3.11+ (PyPI package is not yet published, HTTP 404).</p>
+        </div>
+
+        <div class="two-col">
+          <div class="panel">
+            <h3>Install Wheel or Source (Windows PowerShell 5.1 / Linux / macOS)</h3>
+            <p>
+              Commands are formatted one per line (zero <code>&amp;&amp;</code> chaining) so they paste directly into Windows PowerShell 5.1, Bash, or zsh. The prebuilt <a href="https://github.com/cihebiyql/figdock/releases/tag/v0.2.0" target="_blank" rel="noopener noreferrer"><code>v0.2.0</code> GitHub Release wheel</a> includes the static Web Studio and all 6 CC0 benchmarks (no Node.js required unless building from source; PyPI is not yet published).
+            </p>
+            <div class="cmd-box" style="margin-bottom: 12px;">
+              <div class="cmd-head">
+                <span>Option A · Install Prebuilt Wheel (GitHub Release v0.2.0)</span>
+                <button type="button" class="btn btn-sm js-copy" data-copy-target="cmd-install-wheel">Copy Commands</button>
+              </div>
+              <pre class="cmd-pre" id="cmd-install-wheel">pip install https://github.com/cihebiyql/figdock/releases/download/v0.2.0/figdock-0.2.0-py3-none-any.whl
+figdock engines
+figdock open --port 8767 --offline</pre>
+            </div>
+            <div class="cmd-box">
+              <div class="cmd-head">
+                <span>Option B · Clone, Build Studio &amp; Launch Offline on 127.0.0.1</span>
+                <button type="button" class="btn btn-sm js-copy" data-copy-target="cmd-install">Copy Commands</button>
+              </div>
+              <pre class="cmd-pre" id="cmd-install">git clone https://github.com/cihebiyql/figdock.git
+cd figdock
+pip install -e ".[dev,prep]"
+cd web
+npm ci
+npm run build
+cd ..
+figdock engines
+figdock open --port 8767 --offline</pre>
+            </div>
+            <p style="margin-top: 12px;">
+              <strong>Windows AutoDock Vina:</strong> Place the official Apache-2.0 <code>vina_1.2.7_win.exe</code> at <code>~/.figdock/bin/vina.exe</code>, add it to <code>PATH</code>, or set <code>FIGDOCK_VINA_BIN</code>. Linux/macOS users can install <code>pip install -e ".[prep,docking]"</code>.
+            </p>
+          </div>
+
+          <div class="panel">
+            <h3>Air-Gap Offline &amp; Security Boundary</h3>
+            <p>
+              FigDock is engineered for unpublished protein targets and proprietary medicinal chemistry series:
+            </p>
+            <ul class="fact-list">
+              <li><strong>Loopback-only server:</strong> <code>figdock open</code> binds strictly to <code>127.0.0.1</code> with <code>TrustedHostMiddleware</code>, same-origin CORS, constant-time <code>X-FigDock-Token</code> verification, and per-tab <code>X-FigDock-Session</code> isolation.</li>
+              <li><strong>Exact outbound network boundary:</strong> Local <code>.cif</code>/<code>.pdb</code>/<code>.sdf</code>/SMILES workflows and all 6 CC0 benchmarks never leave your machine. The sole optional outbound HTTP request in the codebase is <code>GET https://files.rcsb.org/download/&lt;PDB_ID&gt;.cif</code> when you explicitly pass a 4-character RCSB PDB ID.</li>
+              <li><strong>Hard offline lock:</strong> Passing <code>--offline</code> or setting <code>FIGDOCK_OFFLINE=1</code> blocks RCSB downloads completely and locks child subprocess proxies to loopback.</li>
+              <li><strong>Workspace path jail:</strong> File access is jailed to the active workspace (blocking dotfiles and OS roots) unless external roots are explicitly whitelisted via <code>FIGDOCK_ALLOWED_ROOTS</code>.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- License & Citation -->
+    <section class="block" id="cite">
+      <div class="container">
+        <div class="section-head">
+          <h2>License, Compliance &amp; Citation</h2>
+          <p class="section-note">Released under the MIT License with automated zero-GPL Python/npm/binary CI compliance auditing.</p>
+        </div>
+
+        <div class="two-col">
+          <div class="panel">
+            <h3>BibTeX (Synced with <code>CITATION.cff</code>)</h3>
+            <p>
+              Metadata matches <a href="https://github.com/cihebiyql/figdock/blob/main/CITATION.cff" target="_blank" rel="noopener noreferrer"><code>CITATION.cff</code></a> verbatim (<code>version 0.2.0</code>, released <code>2026-12-30</code>, MIT License).
+            </p>
+            <div class="cmd-box">
+              <div class="cmd-head">
+                <span>BibTeX</span>
+                <button type="button" class="btn btn-sm js-copy" data-copy-target="bibtex-code">Copy BibTeX</button>
+              </div>
+              <pre class="cmd-pre" id="bibtex-code">@software{yu_figdock,
+  title   = {FigDock: Open-Source Local-First AI-Native Molecular Docking, Virtual Screening &amp; CADD Affinity Funnel Workbench},
+  author  = {Yu, Qiule and {FigDock Contributors}},
+  version = {0.2.0},
+  year    = {2026},
+  license = {MIT},
+  url     = {https://github.com/cihebiyql/figdock}
+}</pre>
+            </div>
+          </div>
+
+          <div class="panel">
+            <h3>License &amp; Verification Gate</h3>
+            <p>
+              FigDock is licensed under the <a href="https://github.com/cihebiyql/figdock/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>. Third-party Python and frontend notices are audited continuously against a strict zero-GPL / zero-non-commercial policy.
+            </p>
+            <div class="cmd-box">
+              <div class="cmd-head">
+                <span>Automated License &amp; Binary Gate</span>
+                <button type="button" class="btn btn-sm js-copy" data-copy-target="cmd-gate">Copy Command</button>
+              </div>
+              <pre class="cmd-pre" id="cmd-gate">python packaging/collect_third_party_notices.py --check</pre>
+            </div>
+            <p style="margin-top: 12px;">
+              MCP clients (Claude, Cursor, Codex) can generate a ready-to-use stdio configuration via <code>figdock mcp-install claude</code>.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Footer with 4-Suite Ecosystem Cross-Links -->
+  <footer>
+    <div class="container">
+      <div class="footer-grid">
+        <div>
+          <strong style="color: var(--ink); font-family: var(--font-serif); font-size: 16px;">Open-Source Protein &amp; Drug Design Suite</strong>
+          <p style="margin: 6px 0 14px;">
+            Four interoperable, local-first scientific tools sharing clean sidecar handoffs from sequence and cloning to docking, wet-lab SAR calibration, and publication-grade 3D triage.
+          </p>
+          <div class="suite-cards">
+            <div class="suite-card">
+              <div class="suite-card-title"><span>FigMOL</span></div>
+              <p class="suite-card-desc">3D/2D publication visualization &amp; docking pose triage</p>
+              <div class="suite-card-links">
+                <a href="https://cihebiyql.github.io/figmol/">Site</a>
+                <a href="https://github.com/cihebiyql/figmol" target="_blank" rel="noopener noreferrer">GitHub</a>
+              </div>
+            </div>
+            <div class="suite-card">
+              <div class="suite-card-title"><span>SeqClone</span></div>
+              <p class="suite-card-desc">1D MSA/ESPript annotation &amp; 96/384 batch cloning</p>
+              <div class="suite-card-links">
+                <a href="https://cihebiyql.github.io/seqclone/">Site</a>
+                <a href="https://github.com/cihebiyql/seqclone" target="_blank" rel="noopener noreferrer">GitHub</a>
+              </div>
+            </div>
+            <div class="suite-card current">
+              <div class="suite-card-title"><span>FigDock</span><span class="pill">Current</span></div>
+              <p class="suite-card-desc">Molecular docking, PoseBusters gating &amp; OpenFE RBFE funnel</p>
+              <div class="suite-card-links">
+                <a href="https://cihebiyql.github.io/figdock/">Site</a>
+                <a href="https://github.com/cihebiyql/figdock" target="_blank" rel="noopener noreferrer">GitHub</a>
+              </div>
+            </div>
+            <div class="suite-card">
+              <div class="suite-card-title"><span>AssayLink</span></div>
+              <p class="suite-card-desc">Wet-lab binding, kinetics QC &amp; dry-wet SAR overlay</p>
+              <div class="suite-card-links">
+                <a href="https://cihebiyql.github.io/assaylink/">Site</a>
+                <a href="https://github.com/cihebiyql/assaylink" target="_blank" rel="noopener noreferrer">GitHub</a>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <strong style="color: var(--ink); font-family: var(--font-serif); font-size: 16px;">Project Resources</strong>
+          <p style="margin: 6px 0 12px;">
+            Static showcase hosted on GitHub Pages with zero external CDN dependencies and zero client tracking.
+          </p>
+          <div class="footer-doc-links">
+            <a href="https://bio.xueguo.us/" target="_blank" rel="noopener noreferrer">Suite Portal</a>
+            <a href="https://github.com/cihebiyql/figdock/releases/tag/v0.2.0" target="_blank" rel="noopener noreferrer">Release v0.2.0</a>
+            <a href="https://github.com/cihebiyql/figdock" target="_blank" rel="noopener noreferrer">GitHub</a>
+            <a href="./llms.txt">llms.txt</a>
+            <a href="./sitemap.xml">sitemap.xml</a>
+            <a href="./robots.txt">robots.txt</a>
+            <a href="https://github.com/cihebiyql/figdock/blob/main/docs/SHOWCASE.md" target="_blank" rel="noopener noreferrer">SHOWCASE.md</a>
+            <a href="https://github.com/cihebiyql/figdock/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer">THIRD_PARTY_NOTICES.md</a>
+            <a href="https://github.com/cihebiyql/figdock/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">SECURITY.md</a>
+            <a href="https://github.com/cihebiyql/figdock/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>FigDock v0.2.0 · MIT License · Qiule Yu &amp; FigDock Contributors</span>
+        <span class="mono">https://cihebiyql.github.io/figdock/</span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Single-Layer Lightbox Modal -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightboxTitle" hidden>
+    <div class="lightbox-dialog">
+      <div class="lightbox-head">
+        <span class="lightbox-title" id="lightboxTitle">Screenshot Preview</span>
+        <div class="lightbox-controls">
+          <button type="button" class="btn btn-sm" id="lightboxZoomBtn">Actual Width (Scroll)</button>
+          <button type="button" class="btn btn-sm" id="lightboxCloseBtn" aria-label="Close screenshot preview">Close (Esc)</button>
+        </div>
+      </div>
+      <div class="lightbox-body fit-height" id="lightboxBody">
+        <img id="lightboxImg" src="" alt="" />
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // Theme toggle (archival light default + dark charcoal toggle)
+      var root = document.documentElement;
+      var themeBtn = document.getElementById('themeToggle');
+      function syncThemeBtn() {
+        var isDark = root.getAttribute('data-theme') === 'dark';
+        themeBtn.textContent = isDark ? 'Light Theme' : 'Dark Theme';
+        themeBtn.setAttribute('aria-pressed', isDark ? 'true' : 'false');
+      }
+      syncThemeBtn();
+      themeBtn.addEventListener('click', function () {
+        var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        root.setAttribute('data-theme', next);
+        try { localStorage.setItem('figdock-site-theme', next); } catch (e) {}
+        syncThemeBtn();
+      });
+
+      // Stage showcase tablist + Arrow key navigation
+      var stageTabs = Array.prototype.slice.call(document.querySelectorAll('.stage-tab'));
+      var stagePanels = Array.prototype.slice.call(document.querySelectorAll('.stage-panel'));
+      function activateStage(stageId, moveFocus) {
+        stageTabs.forEach(function (tab) {
+          var active = tab.getAttribute('data-stage') === stageId;
+          tab.setAttribute('aria-selected', active ? 'true' : 'false');
+          tab.tabIndex = active ? 0 : -1;
+          if (active && moveFocus) tab.focus();
+        });
+        stagePanels.forEach(function (panel) {
+          panel.hidden = panel.id !== 'panel-stage-' + stageId;
+        });
+      }
+      stageTabs.forEach(function (tab, idx) {
+        tab.tabIndex = tab.getAttribute('aria-selected') === 'true' ? 0 : -1;
+        tab.addEventListener('click', function () {
+          activateStage(tab.getAttribute('data-stage'), false);
+        });
+        tab.addEventListener('keydown', function (ev) {
+          if (ev.key === 'ArrowRight') {
+            ev.preventDefault();
+            var next = stageTabs[(idx + 1) % stageTabs.length];
+            activateStage(next.getAttribute('data-stage'), true);
+          } else if (ev.key === 'ArrowLeft') {
+            ev.preventDefault();
+            var prev = stageTabs[(idx - 1 + stageTabs.length) % stageTabs.length];
+            activateStage(prev.getAttribute('data-stage'), true);
+          }
+        });
+      });
+
+      // Interface reference segmented tabs (CLI / MCP / HTTP)
+      var ifaceTabs = Array.prototype.slice.call(document.querySelectorAll('.seg-btn'));
+      var ifacePanels = Array.prototype.slice.call(document.querySelectorAll('.iface-panel'));
+      ifaceTabs.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var target = btn.getAttribute('data-iface');
+          ifaceTabs.forEach(function (b) {
+            b.setAttribute('aria-selected', b.getAttribute('data-iface') === target ? 'true' : 'false');
+          });
+          ifacePanels.forEach(function (p) {
+            p.hidden = p.id !== 'iface-panel-' + target;
+          });
+        });
+      });
+
+      // Copy buttons
+      function copyText(text, btn) {
+        var orig = btn.textContent;
+        function done() {
+          btn.textContent = 'Copied';
+          setTimeout(function () { btn.textContent = orig; }, 1600);
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(done, function () {
+            fallbackCopy(text, done);
+          });
+        } else {
+          fallbackCopy(text, done);
+        }
+      }
+      function fallbackCopy(text, cb) {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); } catch (e) {}
+        document.body.removeChild(ta);
+        cb();
+      }
+      Array.prototype.slice.call(document.querySelectorAll('.js-copy')).forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var el = document.getElementById(btn.getAttribute('data-copy-target'));
+          if (el) copyText(el.textContent, btn);
+        });
+      });
+
+      // Single-layer Lightbox modal with Tall-Plate Zoom Mode
+      var lightbox = document.getElementById('lightbox');
+      var lightboxImg = document.getElementById('lightboxImg');
+      var lightboxTitle = document.getElementById('lightboxTitle');
+      var lightboxBody = document.getElementById('lightboxBody');
+      var lightboxZoomBtn = document.getElementById('lightboxZoomBtn');
+      var lightboxCloseBtn = document.getElementById('lightboxCloseBtn');
+      var lastTrigger = null;
+
+      function setZoomMode(fullWidth) {
+        lightboxBody.classList.toggle('full-width', fullWidth);
+        lightboxBody.classList.toggle('fit-height', !fullWidth);
+        lightboxZoomBtn.textContent = fullWidth ? 'Fit Viewport' : 'Actual Width (Scroll)';
+        lightboxBody.scrollTop = 0;
+      }
+
+      function openLightbox(src, alt, title, isTall, triggerEl) {
+        lastTrigger = triggerEl || document.activeElement;
+        lightboxImg.src = src;
+        lightboxImg.alt = alt || title;
+        lightboxTitle.textContent = title || 'Screenshot Preview';
+        // For tall 1440x2222 plate, default to readable full-width scrollable view
+        setZoomMode(isTall);
+        lightbox.hidden = false;
+        document.body.style.overflow = 'hidden';
+        lightboxCloseBtn.focus();
+      }
+
+      function closeLightbox() {
+        if (lightbox.hidden) return;
+        lightbox.hidden = true;
+        document.body.style.overflow = '';
+        if (lastTrigger && typeof lastTrigger.focus === 'function') {
+          lastTrigger.focus();
+        }
+      }
+
+      Array.prototype.slice.call(document.querySelectorAll('.js-open-lightbox')).forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          openLightbox(
+            btn.getAttribute('data-img'),
+            btn.getAttribute('data-title'),
+            btn.getAttribute('data-title'),
+            btn.getAttribute('data-tall') === 'true',
+            btn
+          );
+        });
+      });
+
+      Array.prototype.slice.call(document.querySelectorAll('.media-frame img')).forEach(function (img) {
+        img.addEventListener('click', function () {
+          openLightbox(
+            img.getAttribute('src'),
+            img.getAttribute('alt'),
+            img.getAttribute('data-lightbox-title'),
+            img.getAttribute('data-lightbox-tall') === 'true',
+            img
+          );
+        });
+      });
+
+      lightboxZoomBtn.addEventListener('click', function () {
+        setZoomMode(!lightboxBody.classList.contains('full-width'));
+      });
+      lightboxCloseBtn.addEventListener('click', closeLightbox);
+      lightbox.addEventListener('click', function (ev) {
+        if (ev.target === lightbox) closeLightbox();
+      });
+      document.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape' && !lightbox.hidden) {
+          ev.preventDefault();
+          closeLightbox();
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
